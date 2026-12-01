@@ -105,9 +105,11 @@ in the settings take monitors out of the saver altogether: on Windows the
 desktop stays visible and usable on them.
 
 **It exits as soon as it starts.** It exits on any key, click, wheel or
-mouse movement, like every screen saver. On Windows it ignores the first
-second after its windows appear, because the control panel's Preview button
-hands it a stray key press.
+mouse movement, like every screen saver, with two exceptions: the first
+second after its windows appear, and modifier keys pressed on their own
+(Alt, AltGr, Ctrl, Shift, Win). Keyboard utilities that hook a modifier
+can report it as pressed with nobody at the keyboard. If it still exits
+early, the log says which input ended it.
 
 **Something went wrong. What should I send?** The log: `drivey-scr.log`
 beside the settings file on Windows, and on the Mac

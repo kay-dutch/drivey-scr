@@ -118,6 +118,8 @@ pub struct App {
     recoveries: u32,
     /// Frames skipped for a surface validation error (logged sparingly).
     surface_errors: u64,
+    /// Whether an ignored modifier key has been logged yet.
+    modifier_logged: bool,
     /// Test hook: destroy the device at this time (`DRIVEY_LOSE_DEVICE_AFTER`).
     lose_device_after: Option<Duration>,
     snapshots_taken: bool,
@@ -131,6 +133,30 @@ impl std::fmt::Debug for App {
             .field("screens", &self.screens.len())
             .finish()
     }
+}
+
+/// Whether `key` is a modifier on its own (Alt, AltGr, Ctrl, Shift, the
+/// Windows or Command key, Fn): those do not end the saver.  Utilities
+/// that hook a modifier (layout switchers on Right Alt, overlays on Alt)
+/// report it as pressed, again and again, with nobody at the keyboard; a
+/// user's log showed the saver ended by `AltGraph` 1.1 s after every
+/// start.  Any other key, a click or a movement still ends it.
+fn is_modifier(key: &Key) -> bool {
+    matches!(
+        key,
+        Key::Named(
+            NamedKey::Alt
+                | NamedKey::AltGraph
+                | NamedKey::Control
+                | NamedKey::Shift
+                | NamedKey::Super
+                | NamedKey::Meta
+                | NamedKey::Hyper
+                | NamedKey::Fn
+                | NamedKey::FnLock
+                | NamedKey::Symbol
+        )
+    )
 }
 
 /// How far the pointer must move to end the saver, in logical pixels
@@ -297,28 +323,12 @@ impl App {
     /// Give `window` a surface and a renderer on the GPU (opening the GPU
     /// with the first window) and add it to the screens.
     fn add_screen(&mut self, window: Arc<Window>, role: ScreenRole, i: usize) -> Result<()> {
-        let mut surface = self
+        let surface = self
             .instance
             .create_surface(Arc::clone(&window))
             .context("creating the surface")?;
         if self.gpu.is_none() {
-            match Gpu::new(&self.instance, Some(&surface)) {
-                Ok(gpu) => self.gpu = Some(gpu),
-                // No DirectX 12 adapter (Windows): any backend will do.
-                Err(e) if drivey_gpu::PREFERRED_BACKENDS != wgpu::Backends::all() => {
-                    tracing::warn!(
-                        error = format_args!("{e:#}"),
-                        "trying every graphics backend"
-                    );
-                    self.instance = drivey_gpu::instance(wgpu::Backends::all());
-                    surface = self
-                        .instance
-                        .create_surface(Arc::clone(&window))
-                        .context("creating the surface")?;
-                    self.gpu = Some(Gpu::new(&self.instance, Some(&surface))?);
-                }
-                Err(e) => return Err(e),
-            }
+            self.gpu = Some(Gpu::new(&self.instance, Some(&surface))?);
         }
         let gpu = self.gpu.as_ref().context("no GPU")?;
         let size = window.inner_size();
@@ -818,6 +828,19 @@ impl ApplicationHandler<Tick> for App {
                         tracing::debug!(is_synthetic, repeat, ?logical_key, "ignoring key");
                         return;
                     }
+                    if is_modifier(&logical_key) {
+                        // Once in the log, for diagnosis; then quietly.
+                        if !self.modifier_logged {
+                            self.modifier_logged = true;
+                            tracing::info!(
+                                ?logical_key,
+                                ?physical_key,
+                                ?location,
+                                "modifier key alone, ignored"
+                            );
+                        }
+                        return;
+                    }
                     tracing::info!(
                         ?logical_key,
                         ?physical_key,
@@ -935,7 +958,7 @@ pub fn run(options: Options, loader: Loader) -> Result<()> {
             })
             .context("starting the pacing thread")?;
     }
-    let instance = drivey_gpu::instance(drivey_gpu::PREFERRED_BACKENDS);
+    let instance = drivey_gpu::instance();
     let mut app = App {
         options,
         loader,
@@ -951,6 +974,7 @@ pub fn run(options: Options, loader: Loader) -> Result<()> {
         covered: Vec::new(),
         recoveries: 0,
         surface_errors: 0,
+        modifier_logged: false,
         lose_device_after: std::env::var("DRIVEY_LOSE_DEVICE_AFTER")
             .ok()
             .and_then(|v| v.parse::<f64>().ok())
@@ -963,5 +987,38 @@ pub fn run(options: Options, loader: Loader) -> Result<()> {
     match app.error {
         Some(e) => Err(e),
         None => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn modifiers_alone_do_not_count() {
+        for key in [
+            NamedKey::Alt,
+            NamedKey::AltGraph,
+            NamedKey::Control,
+            NamedKey::Shift,
+            NamedKey::Super,
+        ] {
+            assert!(is_modifier(&Key::Named(key)), "{key:?}");
+        }
+        for key in [
+            NamedKey::Escape,
+            NamedKey::Space,
+            NamedKey::Enter,
+            NamedKey::CapsLock,
+        ] {
+            assert!(!is_modifier(&Key::Named(key)), "{key:?}");
+        }
+        assert!(!is_modifier(&Key::Character("a".into())));
+    }
+
+    #[test]
+    fn threshold_is_a_radius() {
+        assert!(!moved_far((0.0, 0.0), (20.0, 20.0), 30.0));
+        assert!(moved_far((0.0, 0.0), (25.0, 25.0), 30.0));
     }
 }
