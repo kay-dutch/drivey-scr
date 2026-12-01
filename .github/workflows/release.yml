@@ -4,7 +4,9 @@ name: release
 # package), commit, then
 #   git tag v0.1.0 && git push origin v0.1.0
 # Everything below is automatic. "Run workflow" by hand builds the same
-# artifacts for a look without publishing anything.
+# artifacts for a look without publishing anything. This is the only
+# workflow: the checks (format, clippy, tests) run here, on both
+# platforms, before anything is built, and not on every push.
 on:
   push:
     tags: ["v*"]
@@ -44,8 +46,14 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
       - uses: Swatinem/rust-cache@v2
 
+      - name: Format
+        run: cargo fmt --all --check
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Test
         run: cargo test --workspace --locked
 
@@ -84,8 +92,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-darwin, x86_64-apple-darwin
+          components: clippy
       - uses: Swatinem/rust-cache@v2
 
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Test
         run: cargo test --workspace --locked
 

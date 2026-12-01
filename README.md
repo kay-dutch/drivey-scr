@@ -7,7 +7,7 @@
 [![Licence][badge-licence]](./LICENSE)
 [![Rust][badge-rust]](https://www.rust-lang.org/)
 [![Release][badge-release]](../../releases)
-[![CI][badge-ci]](../../actions/workflows/ci.yml)
+[![Build][badge-ci]](../../actions/workflows/release.yml)
 [![Platforms][badge-platforms]](../../releases)
 
 In 2005 Mark Pursey wrote [Drivey](http://web.archive.org/web/20211022163339/https://drivey.com/),
@@ -153,5 +153,5 @@ If the drive keeps you company, [support the project on Patreon](https://patreon
 [badge-licence]: https://img.shields.io/github/license/kay-dutch/drivey-scr?style=for-the-badge&color=F58F2A
 [badge-rust]: https://img.shields.io/badge/Rust-%23000000.svg?style=for-the-badge&logo=rust&logoColor=white
 [badge-release]: https://img.shields.io/github/v/release/kay-dutch/drivey-scr?style=for-the-badge&color=F58F2A&label=release
-[badge-ci]: https://img.shields.io/github/actions/workflow/status/kay-dutch/drivey-scr/ci.yml?style=for-the-badge&label=CI
+[badge-ci]: https://img.shields.io/github/actions/workflow/status/kay-dutch/drivey-scr/release.yml?style=for-the-badge&label=build
 [badge-platforms]: https://img.shields.io/badge/macOS%20%7C%20Windows-screen%20saver-F58F2A?style=for-the-badge
