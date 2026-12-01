@@ -94,7 +94,22 @@ struct Screen {
     config: wgpu::SurfaceConfiguration,
     renderer: Renderer,
     role: ScreenRole,
+    /// Whether the last configure succeeded; an unconfigured surface
+    /// is configured again before drawing, never drawn (wgpu panics).
+    configured: bool,
 }
+
+/// A graphics API refused a window's surface: try the next one.
+#[derive(Debug)]
+struct SurfaceRefused(wgpu::Backend);
+
+impl std::fmt::Display for SurfaceRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the {:?} backend refused the window's surface", self.0)
+    }
+}
+
+impl std::error::Error for SurfaceRefused {}
 
 /// The winit application.
 pub struct App {
@@ -118,6 +133,8 @@ pub struct App {
     recoveries: u32,
     /// Frames skipped for a surface validation error (logged sparingly).
     surface_errors: u64,
+    /// Graphics APIs that refused a surface; not tried again.
+    excluded: wgpu::Backends,
     /// Whether an ignored modifier key has been logged yet.
     modifier_logged: bool,
     /// Test hook: destroy the device at this time (`DRIVEY_LOSE_DEVICE_AFTER`).
@@ -227,6 +244,7 @@ impl App {
                         let attrs = Window::default_attributes()
                             .with_title("Drivey")
                             .with_decorations(false)
+                            .with_visible(false)
                             .with_position(m.position())
                             .with_inner_size(m.size())
                             .with_window_level(WindowLevel::AlwaysOnTop);
@@ -249,6 +267,7 @@ impl App {
                     .filter(|(i, _)| self.options.monitor_on(*i))
                     .map(|(i, role)| {
                         let attrs = Window::default_attributes()
+                            .with_visible(false)
                             .with_title(format!("Drivey monitor {}", i + 1))
                             .with_inner_size(PhysicalSize::new(w, h))
                             .with_position(PhysicalPosition::new(
@@ -261,6 +280,7 @@ impl App {
             }
             Mode::Window => vec![(
                 Window::default_attributes()
+                    .with_visible(false)
                     .with_title("Drivey")
                     .with_inner_size(PhysicalSize::new(self.options.size.0, self.options.size.1)),
                 ScreenRole::Middle,
@@ -278,7 +298,8 @@ impl App {
 
     fn create_windows(&mut self, event_loop: &ActiveEventLoop) -> Result<()> {
         let plan = self.window_plan(event_loop);
-        for (i, (attrs, role)) in plan.into_iter().enumerate() {
+        let mut windows = Vec::with_capacity(plan.len());
+        for (attrs, role) in plan {
             if self.exits_on_input()
                 && let (Some(pos), Some(size)) = (attrs.position, attrs.inner_size)
             {
@@ -287,18 +308,16 @@ impl App {
                 self.covered.push((pos.x, pos.y, size.width, size.height));
             }
             let window = Arc::new(event_loop.create_window(attrs).context("creating window")?);
+            present::black_background(&window);
             if let Mode::Preview(parent) = self.options.mode {
                 present::embed_in_parent(&window, parent);
             }
             if self.exits_on_input() {
                 window.set_cursor_visible(false);
-                present::simple_fullscreen(&window);
             }
-            if !matches!(self.options.mode, Mode::Preview(_)) {
-                window.focus_window();
-            }
-            self.add_screen(window, role, i)?;
+            windows.push((window, role));
         }
+        self.attach_all(windows)?;
         let schedule = Schedule::new(
             self.options.levels.clone(),
             self.options.period,
@@ -314,10 +333,59 @@ impl App {
             preload: None,
         });
         self.load_show(&first)?;
+        self.reveal(event_loop);
+        Ok(())
+    }
+
+    /// Show the windows, which stayed hidden while the GPU opened and the
+    /// level loaded (half a second on Windows, during which the screen
+    /// showed an unpainted window, black with a white patch), and draw
+    /// the first frame straight away, before the event loop runs again.
+    /// Drawing into a hidden window is avoided: some Vulkan drivers stall
+    /// on it.
+    fn reveal(&mut self, event_loop: &ActiveEventLoop) {
+        let preview = matches!(self.options.mode, Mode::Preview(_));
+        for screen in &self.screens {
+            if !preview {
+                screen.window.set_visible(true);
+            }
+            if self.exits_on_input() {
+                present::simple_fullscreen(&screen.window);
+            }
+            if !preview {
+                screen.window.focus_window();
+            }
+        }
+        for i in 0..self.screens.len() {
+            self.redraw(event_loop, i);
+        }
         for screen in &self.screens {
             screen.window.request_redraw();
         }
-        Ok(())
+    }
+
+    /// Open the GPU and give every window a surface and a renderer.  When
+    /// a graphics API refuses a window's surface (DirectX 12 did, on a
+    /// full-screen window), start over without that API.
+    fn attach_all(&mut self, windows: Vec<(Arc<Window>, ScreenRole)>) -> Result<()> {
+        loop {
+            self.screens.clear();
+            self.gpu = None;
+            let attached = windows
+                .iter()
+                .enumerate()
+                .try_for_each(|(i, (window, role))| self.add_screen(Arc::clone(window), *role, i));
+            match attached {
+                Ok(()) => return Ok(()),
+                Err(e) => match e.downcast_ref::<SurfaceRefused>() {
+                    Some(SurfaceRefused(backend)) => {
+                        tracing::warn!(?backend, "trying the next graphics API");
+                        self.excluded |= wgpu::Backends::from(*backend);
+                    }
+                    None => return Err(e),
+                },
+            }
+        }
     }
 
     /// Give `window` a surface and a renderer on the GPU (opening the GPU
@@ -328,7 +396,7 @@ impl App {
             .create_surface(Arc::clone(&window))
             .context("creating the surface")?;
         if self.gpu.is_none() {
-            self.gpu = Some(Gpu::new(&self.instance, Some(&surface))?);
+            self.gpu = Some(Gpu::new(&self.instance, Some(&surface), self.excluded)?);
         }
         let gpu = self.gpu.as_ref().context("no GPU")?;
         let size = window.inner_size();
@@ -347,7 +415,12 @@ impl App {
             .context("surface is not supported by the adapter")?;
         config.format = format;
         config.view_formats = vec![];
-        surface.configure(&gpu.device, &config);
+        // Vsync, as on every backend: DirectX 12 offered Mailbox first.
+        config.present_mode = wgpu::PresentMode::AutoVsync;
+        if let Err(e) = gpu.configure_surface(&surface, &config) {
+            tracing::error!(window = i + 1, backend = ?gpu.backend(), error = format_args!("{e:#}"), "surface refused");
+            return Err(SurfaceRefused(gpu.backend()).into());
+        }
         tracing::info!(
             window = i + 1,
             ?role,
@@ -364,6 +437,7 @@ impl App {
             config,
             renderer,
             role,
+            configured: true,
         });
         Ok(())
     }
@@ -376,10 +450,7 @@ impl App {
         tracing::warn!(recoveries = self.recoveries, "rebuilding the GPU state");
         let windows: Vec<(Arc<Window>, ScreenRole)> =
             self.screens.drain(..).map(|s| (s.window, s.role)).collect();
-        self.gpu = None;
-        for (i, (window, role)) in windows.into_iter().enumerate() {
-            self.add_screen(window, role, i)?;
-        }
+        self.attach_all(windows)?;
         let gpu = self.gpu.as_ref().context("no GPU")?;
         if let Some(show) = self.drive.as_mut().and_then(|d| d.show.as_mut()) {
             show.scene = Scene::new(
@@ -598,11 +669,24 @@ impl App {
         let Some(screen) = self.screens.get_mut(i) else {
             return;
         };
+        if !screen.configured {
+            if let Err(e) = gpu.configure_surface(&screen.surface, &screen.config) {
+                tracing::debug!(
+                    window = i + 1,
+                    error = format_args!("{e:#}"),
+                    "still unconfigured"
+                );
+                return;
+            }
+            screen.configured = true;
+        }
         let frame = match screen.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(t)
             | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
             wgpu::CurrentSurfaceTexture::Outdated => {
-                screen.surface.configure(&gpu.device, &screen.config);
+                screen.configured = gpu
+                    .configure_surface(&screen.surface, &screen.config)
+                    .is_ok();
                 screen.window.request_redraw();
                 return;
             }
@@ -611,7 +695,7 @@ impl App {
                 tracing::warn!(window = i + 1, "surface lost, creating it again");
                 match self.instance.create_surface(Arc::clone(&screen.window)) {
                     Ok(surface) => {
-                        surface.configure(&gpu.device, &screen.config);
+                        screen.configured = gpu.configure_surface(&surface, &screen.config).is_ok();
                         screen.surface = surface;
                     }
                     Err(e) => tracing::error!(error = %e, "could not create the surface again"),
@@ -791,10 +875,23 @@ impl ApplicationHandler<Tick> for App {
                     && size.width > 0
                     && size.height > 0
                 {
-                    let screen = &mut self.screens[i];
+                    let Some(screen) = self.screens.get_mut(i) else {
+                        return;
+                    };
                     screen.config.width = size.width;
                     screen.config.height = size.height;
-                    screen.surface.configure(&gpu.device, &screen.config);
+                    screen.configured = match gpu.configure_surface(&screen.surface, &screen.config)
+                    {
+                        Ok(()) => true,
+                        Err(e) => {
+                            tracing::error!(
+                                window = i + 1,
+                                error = format_args!("{e:#}"),
+                                "surface not configured after a resize"
+                            );
+                            false
+                        }
+                    };
                     screen.renderer.resize(gpu, size.width, size.height);
                     screen.window.request_redraw();
                 }
@@ -974,6 +1071,7 @@ pub fn run(options: Options, loader: Loader) -> Result<()> {
         covered: Vec::new(),
         recoveries: 0,
         surface_errors: 0,
+        excluded: wgpu::Backends::empty(),
         modifier_logged: false,
         lose_device_after: std::env::var("DRIVEY_LOSE_DEVICE_AFTER")
             .ok()

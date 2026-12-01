@@ -60,7 +60,7 @@ fn gpu() -> Result<Arc<Gpu>> {
     if let Some(gpu) = &*guard {
         return Ok(Arc::clone(gpu));
     }
-    let gpu = Arc::new(Gpu::new(instance(), None)?);
+    let gpu = Arc::new(Gpu::new(instance(), None, wgpu::Backends::empty())?);
     *guard = Some(Arc::clone(&gpu));
     Ok(gpu)
 }
@@ -1120,8 +1120,11 @@ impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Tee {
 unsafe extern "C" fn register_class() {
     let _ = tracing_subscriber::fmt()
         .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_env("DRIVEY_LOG")
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
+            tracing_subscriber::EnvFilter::try_from_env("DRIVEY_LOG").unwrap_or_else(|_| {
+                tracing_subscriber::EnvFilter::new(
+                    "info,wgpu=warn,wgpu_core=warn,wgpu_hal=warn,naga=warn",
+                )
+            }),
         )
         .with_writer(Tee::open())
         .with_target(false)

@@ -87,7 +87,13 @@ impl Gpu {
     /// Every adapter found is logged with its driver, and GPU errors that
     /// nothing caught are logged instead of panicking, which is wgpu's
     /// default and would end the screen saver.
-    pub fn new(instance: &wgpu::Instance, surface: Option<&wgpu::Surface<'_>>) -> Result<Gpu> {
+    /// Adapters on the backends in `exclude` are skipped (one that
+    /// refused a window's surface, say).
+    pub fn new(
+        instance: &wgpu::Instance,
+        surface: Option<&wgpu::Surface<'_>>,
+        exclude: wgpu::Backends,
+    ) -> Result<Gpu> {
         let power_preference =
             wgpu::PowerPreference::from_env().unwrap_or(wgpu::PowerPreference::LowPower);
         let mut adapters = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::all()));
@@ -104,7 +110,10 @@ impl Gpu {
         }
         // Our own choice rather than wgpu's `request_adapter`, which takes
         // the first backend it enumerated (Vulkan) for every vendor.
-        adapters.retain(|a| surface.is_none_or(|s| a.is_surface_supported(s)));
+        adapters.retain(|a| {
+            !exclude.contains(wgpu::Backends::from(a.get_info().backend))
+                && surface.is_none_or(|s| a.is_surface_supported(s))
+        });
         adapters.sort_by_key(|a| {
             let info = a.get_info();
             adapter_rank(
@@ -169,7 +178,28 @@ impl Gpu {
 
     /// A headless GPU for dumps.
     pub fn headless() -> Result<Gpu> {
-        Gpu::new(&instance(), None)
+        Gpu::new(&instance(), None, wgpu::Backends::empty())
+    }
+
+    /// The graphics API in use.
+    pub fn backend(&self) -> wgpu::Backend {
+        self.adapter.get_info().backend
+    }
+
+    /// Configure `surface`, returning the error instead of leaving it to
+    /// the uncaptured-error handler: an unconfigured surface makes wgpu
+    /// panic on the next frame, so the caller must know.
+    pub fn configure_surface(
+        &self,
+        surface: &wgpu::Surface<'_>,
+        config: &wgpu::SurfaceConfiguration,
+    ) -> Result<()> {
+        let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        surface.configure(&self.device, config);
+        match pollster::block_on(scope.pop()) {
+            None => Ok(()),
+            Some(error) => Err(anyhow!("configuring the surface: {error}")),
+        }
     }
 }
 

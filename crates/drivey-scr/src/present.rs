@@ -17,6 +17,37 @@ pub fn simple_fullscreen(window: &Window) {
     }
 }
 
+/// Make the window's unpainted area black instead of whatever Windows
+/// had there (white or stale pixels: winit registers its window class
+/// with no background brush).  It shows only in the instant between a
+/// window appearing and our first frame reaching it.  Elsewhere nothing.
+#[allow(unused_variables)]
+pub fn black_background(window: &Window) {
+    #[cfg(windows)]
+    {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        use windows_sys::Win32::Foundation::HWND;
+        use windows_sys::Win32::Graphics::Gdi::{BLACK_BRUSH, GetStockObject};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GCLP_HBRBACKGROUND, SetClassLongPtrW};
+        let Ok(handle) = window.window_handle() else {
+            return;
+        };
+        let RawWindowHandle::Win32(h) = handle.as_raw() else {
+            return;
+        };
+        // SAFETY: a live HWND winit just created; the stock brush is owned
+        // by the system and never needs freeing.  The setting belongs to
+        // winit's window class, which only our windows use.
+        unsafe {
+            SetClassLongPtrW(
+                h.hwnd.get() as HWND,
+                GCLP_HBRBACKGROUND,
+                GetStockObject(BLACK_BRUSH) as isize,
+            );
+        }
+    }
+}
+
 /// Windows preview (`/p hwnd`): re-parent our window into the control
 /// panel's little monitor picture and size it to fill it.
 #[allow(unused_variables)]
