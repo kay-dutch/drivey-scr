@@ -248,6 +248,7 @@ fn main() -> Result<()> {
                     seed: cli.seed(),
                     size: cli.size,
                     fps: settings.fps,
+                    monitors: settings.monitors.clone(),
                 },
                 loader,
             )

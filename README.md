@@ -80,6 +80,10 @@ screen saver control panel open the same dialog:
   screens always continue the view sideways.
 - **Dashboard**: the original's gauges and steering wheel in the driver's
   view. Off by default; it is distracting.
+- **Screens**: one checkbox per monitor, left to right. Untick the ones
+  you want to keep using: on Windows the saver leaves them uncovered and
+  the mouse works there without ending it; on macOS, where the system
+  covers every screen, they stay black. At least one is always on.
 
 They live in `settings.toml`, a small text file, under
 `~/Library/Application Support/Drivey/` on the Mac (the saver keeps its
@@ -96,7 +100,9 @@ far; the others are a few hundred thousand triangles.
 
 **Several monitors?** Yes. The main one looks ahead; the ones to its left and
 right are turned by exactly their field of view, so the three make one
-seamless picture. Any further monitors stay black.
+seamless picture. Any further monitors stay black. The Screens checkboxes
+in the settings take monitors out of the saver altogether: on Windows the
+desktop stays visible and usable on them.
 
 **It exits as soon as it starts.** It exits on any key, click, wheel or
 mouse movement, like every screen saver. On Windows it ignores the first

@@ -141,6 +141,12 @@ pub struct Cli {
     #[arg(long, value_name = "FPS")]
     pub fps: Option<u32>,
 
+    /// Which screens run it, left to right, e.g. `on,off,on` (saved
+    /// setting; screens past the end of the list are on, and at least one
+    /// is always on).
+    #[arg(long, value_name = "on,off,...", value_delimiter = ',', value_parser = parse_switch)]
+    pub monitors: Option<Vec<bool>>,
+
     /// Read level files from this directory instead of the built-in
     /// copies (for editing levels).
     #[arg(long, value_name = "DIR")]
@@ -190,6 +196,15 @@ fn parse_size(s: &str) -> Result<(u32, u32), String> {
 fn secs(v: f64) -> Option<Duration> {
     v.is_finite()
         .then(|| Duration::from_secs_f64(v.clamp(0.0, 86_400.0)))
+}
+
+/// `on`/`off` (also `true`/`false`, `1`/`0`, `yes`/`no`).
+fn parse_switch(s: &str) -> Result<bool, String> {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "on" | "true" | "1" | "yes" => Ok(true),
+        "off" | "false" | "0" | "no" => Ok(false),
+        other => Err(format!("expected on or off, got {other:?}")),
+    }
 }
 
 /// Windows passes `/s`, `/c[:hwnd]` or `/p hwnd` (also `/p:hwnd`) to a
@@ -246,6 +261,9 @@ impl Cli {
         }
         if let Some(fps) = self.fps {
             s.fps = fps;
+        }
+        if let Some(monitors) = &self.monitors {
+            s.monitors = monitors.clone();
         }
         s.normalized()
     }
@@ -379,6 +397,12 @@ mod tests {
         assert_eq!(s.speed, 65.0);
         assert_eq!(s.cars, 16);
         assert!(!s.dashboard);
+        let cli = Cli::parse_from(["drivey-scr", "--monitors", "off,off"]);
+        assert_eq!(
+            cli.settings(Settings::default()).monitors,
+            vec![true, false]
+        );
+        assert!(Cli::try_parse_from(["drivey-scr", "--monitors", "maybe"]).is_err());
         let cli = Cli::parse_from(["drivey-scr", "--level", "rotate"]);
         assert!(cli.settings(s).is_random());
         assert_eq!(

@@ -59,6 +59,11 @@ pub struct Settings {
     /// Frames per second to aim for (0 = every vsync). 30 keeps the CPU
     /// cost of presenting down; the macOS bundle runs at 30 anyway.
     pub fps: u32,
+    /// Which screens run it, counted left to right (then top to bottom)
+    /// as the desktop lays them out; screens past the end of the list
+    /// are on, and an empty list is every screen.  The rest stay black.
+    /// At least one is on: all off is repaired to the first on.
+    pub monitors: Vec<bool>,
 }
 
 impl Default for Settings {
@@ -73,6 +78,7 @@ impl Default for Settings {
             cars: 8,
             dashboard: false,
             fps: 30,
+            monitors: Vec::new(),
         }
     }
 }
@@ -158,6 +164,10 @@ impl Settings {
         }
         self.cars = self.cars.min(64);
         self.fps = self.fps.min(240);
+        if !self.monitors.is_empty() && !self.monitors.iter().any(|&on| on) {
+            // Every screen off would be no screen saver at all.
+            self.monitors[0] = true;
+        }
         let level = self.level.trim();
         self.level = if level.is_empty() {
             DEFAULT_LEVEL.to_string()
@@ -167,6 +177,11 @@ impl Settings {
             level.to_string()
         };
         self
+    }
+
+    /// Whether screen `index` (left to right) runs it.
+    pub fn monitor_on(&self, index: usize) -> bool {
+        self.monitors.get(index).copied().unwrap_or(true)
     }
 
     /// Whether levels rotate at random.
@@ -269,7 +284,8 @@ impl Settings {
              #   speed     cruise speed in mph on the usual levels\n\
              #   cars      other cars on the road\n\
              #   dashboard true or false\n\
-             #   fps       frames per second (0 = every vsync)\n\n{body}"
+             #   fps       frames per second (0 = every vsync)\n\
+             #   monitors  [true, false, ...] per screen left to right (missing = on)\n\n{body}"
         ))
     }
 
@@ -327,13 +343,18 @@ mod tests {
 
     #[test]
     fn normalisation_and_periods() {
-        // `monitors` is a key of an earlier layout, ignored now.
+        // Every screen off is repaired to the first one on.
         let s = Settings::parse(
             "monitors = [false, false, false, false]\nminutes = -1\nlevel = \"  \"",
         )
         .unwrap();
         assert_eq!(s.minutes, 3.0);
         assert_eq!(s.level, DEFAULT_LEVEL);
+        assert_eq!(s.monitors, vec![true, false, false, false]);
+        assert!(s.monitor_on(0) && !s.monitor_on(1) && s.monitor_on(9));
+        let s = Settings::parse("monitors = [true, false]").unwrap();
+        assert_eq!(s.monitors, vec![true, false]);
+        assert!(Settings::default().monitors.is_empty());
         assert_eq!(Settings::parse("level = \"rotate\"").unwrap().level, RANDOM);
         let mut s = Settings::default();
         assert_eq!(s.period(), Some(Duration::from_secs(180)));
@@ -372,6 +393,7 @@ mod tests {
         assert_eq!(d.cars, 8);
         assert!(!d.dashboard);
         assert_eq!(d.fps, 30);
+        assert!(d.monitors.is_empty());
         let dir = std::env::temp_dir().join(format!("drivey-settings-test-{}", std::process::id()));
         let path = dir.join("settings.toml");
         for (i, camera) in [Mount::Driver, Mount::Hood, Mount::Chase]

@@ -115,10 +115,16 @@ pub struct GpuMesh {
 }
 
 impl GpuMesh {
+    /// Upload a mesh; `None` when it is empty or the device refuses the
+    /// buffers (a validation error or no memory), which is logged and
+    /// leaves that mesh undrawn rather than taking the process down:
+    /// wgpu's default for an uncaptured error is a panic.
     fn upload(device: &wgpu::Device, label: &str, mesh: &MeshData) -> Option<GpuMesh> {
         if mesh.is_empty() {
             return None;
         }
+        let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let memory = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
         let chunks = mesh
             .vertices
             .chunks(CHUNK_VERTICES)
@@ -132,6 +138,17 @@ impl GpuMesh {
                 (buffer, chunk.len() as u32)
             })
             .collect();
+        let memory = pollster::block_on(memory.pop());
+        let validation = pollster::block_on(validation.pop());
+        if let Some(error) = memory.or(validation) {
+            tracing::error!(
+                label,
+                triangles = mesh.triangle_count(),
+                %error,
+                "mesh not uploaded"
+            );
+            return None;
+        }
         Some(GpuMesh { chunks })
     }
 

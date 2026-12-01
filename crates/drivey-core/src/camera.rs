@@ -122,6 +122,32 @@ impl ScreenRole {
         }
     }
 
+    /// The roles of a row of screens of which `on[i]` says whether screen
+    /// `i` runs the saver, `primary` being the primary display.  Screens
+    /// that are off stay blank; of the rest, the one nearest the primary
+    /// (the primary itself when on) is the middle, and the next ones on
+    /// to either side look left and right, even across a blank screen.
+    /// With nothing on, the first screen is the middle: no screen saver
+    /// at all is not an option.
+    pub fn assign(on: &[bool], primary: usize) -> Vec<ScreenRole> {
+        let mut enabled: Vec<usize> = (0..on.len()).filter(|&i| on[i]).collect();
+        if enabled.is_empty() && !on.is_empty() {
+            enabled.push(0);
+        }
+        let mut roles = vec![ScreenRole::Blank; on.len()];
+        let Some(at) = (0..enabled.len()).min_by_key(|&k| (enabled[k].abs_diff(primary), k)) else {
+            return roles;
+        };
+        roles[enabled[at]] = ScreenRole::Middle;
+        if at > 0 {
+            roles[enabled[at - 1]] = ScreenRole::Left;
+        }
+        if let Some(&right) = enabled.get(at + 1) {
+            roles[right] = ScreenRole::Right;
+        }
+        roles
+    }
+
     /// The camera this screen renders from, given the middle screen's
     /// mount and this screen's aspect; `None` for a blank screen.  With
     /// one screen (`panorama` false) that is Drivey's plain view; with
@@ -354,5 +380,39 @@ mod tests {
         // The GL clip z grows with distance and is about the distance.
         let gl = gl_projection(1.0) * DVec4::new(0.0, 0.0, -100.0, 1.0);
         assert!((gl.z - 100.0).abs() < 0.2, "{}", gl.z);
+    }
+
+    #[test]
+    fn roles_follow_the_switches() {
+        use ScreenRole::{Blank, Left, Middle, Right};
+        assert_eq!(ScreenRole::assign(&[true], 0), vec![Middle]);
+        assert_eq!(
+            ScreenRole::assign(&[true, true, true], 1),
+            vec![Left, Middle, Right]
+        );
+        assert_eq!(
+            ScreenRole::assign(&[true, true, true, true, true], 2),
+            vec![Blank, Left, Middle, Right, Blank]
+        );
+        // The primary off: its nearest neighbour on takes the middle.
+        assert_eq!(
+            ScreenRole::assign(&[true, false, true], 1),
+            vec![Middle, Blank, Right]
+        );
+        assert_eq!(
+            ScreenRole::assign(&[false, true, true], 0),
+            vec![Blank, Middle, Right]
+        );
+        // A side view across a blank screen.
+        assert_eq!(
+            ScreenRole::assign(&[true, false, true], 0),
+            vec![Middle, Blank, Right]
+        );
+        // Everything off still gives one middle screen.
+        assert_eq!(
+            ScreenRole::assign(&[false, false, false], 1),
+            vec![Middle, Blank, Blank]
+        );
+        assert!(ScreenRole::assign(&[], 0).is_empty());
     }
 }

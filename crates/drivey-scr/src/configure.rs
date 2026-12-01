@@ -12,8 +12,9 @@ use drivey_core::settings::{RANDOM, SPEED_CHOICES, Settings};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
     CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, COLOR_BTNFACE, CreateFontW, DEFAULT_CHARSET,
-    DEFAULT_PITCH, DeleteObject, FF_DONTCARE, FW_BOLD, FW_NORMAL, GetSysColorBrush, HBRUSH, HDC,
-    HFONT, OUT_DEFAULT_PRECIS, SetBkMode, SetTextColor, TRANSPARENT,
+    DEFAULT_PITCH, DeleteObject, EnumDisplayMonitors, FF_DONTCARE, FW_BOLD, FW_NORMAL,
+    GetMonitorInfoW, GetSysColorBrush, HBRUSH, HDC, HFONT, HMONITOR, MONITORINFO,
+    OUT_DEFAULT_PRECIS, SetBkMode, SetTextColor, TRANSPARENT,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::HiDpi::{
@@ -23,16 +24,16 @@ use windows_sys::Win32::UI::HiDpi::{
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    AdjustWindowRectEx, BM_GETCHECK, BM_SETCHECK, BS_AUTOCHECKBOX, BS_DEFPUSHBUTTON, BS_PUSHBUTTON,
-    CB_ADDSTRING, CB_GETCURSEL, CB_SETCURSEL, CBN_SELCHANGE, CBS_DROPDOWNLIST, CreateWindowExW,
-    DC_HASDEFID, DM_GETDEFID, DefWindowProcW, DestroyWindow, DispatchMessageW, GWLP_USERDATA,
-    GetMessageW, GetSystemMetrics, GetWindowLongPtrW, HMENU, IDC_ARROW, IDC_HAND, IDCANCEL, IDOK,
-    IsDialogMessageW, LoadCursorW, MB_ICONERROR, MB_OK, MSG, MessageBoxW, PostQuitMessage,
-    RegisterClassW, SM_CXSCREEN, SM_CYSCREEN, STN_CLICKED, SW_SHOWNORMAL, SendMessageW, SetCursor,
-    SetForegroundWindow, SetWindowLongPtrW, ShowWindow, TranslateMessage, WINDOW_EX_STYLE,
-    WINDOW_STYLE, WM_CLOSE, WM_COMMAND, WM_CTLCOLORSTATIC, WM_DESTROY, WM_SETCURSOR, WM_SETFONT,
-    WNDCLASSW, WS_CAPTION, WS_CHILD, WS_EX_DLGMODALFRAME, WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP,
-    WS_VISIBLE, WS_VSCROLL,
+    AdjustWindowRectEx, BM_GETCHECK, BM_SETCHECK, BN_CLICKED, BS_AUTOCHECKBOX, BS_DEFPUSHBUTTON,
+    BS_PUSHBUTTON, CB_ADDSTRING, CB_GETCURSEL, CB_SETCURSEL, CBN_SELCHANGE, CBS_DROPDOWNLIST,
+    CreateWindowExW, DC_HASDEFID, DM_GETDEFID, DefWindowProcW, DestroyWindow, DispatchMessageW,
+    GWLP_USERDATA, GetMessageW, GetSystemMetrics, GetWindowLongPtrW, HMENU, IDC_ARROW, IDC_HAND,
+    IDCANCEL, IDOK, IsDialogMessageW, LoadCursorW, MB_ICONERROR, MB_OK, MONITORINFOF_PRIMARY, MSG,
+    MessageBoxW, PostQuitMessage, RegisterClassW, SM_CXSCREEN, SM_CYSCREEN, STN_CLICKED,
+    SW_SHOWNORMAL, SendMessageW, SetCursor, SetForegroundWindow, SetWindowLongPtrW, ShowWindow,
+    TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE, WM_COMMAND, WM_CTLCOLORSTATIC,
+    WM_DESTROY, WM_SETCURSOR, WM_SETFONT, WNDCLASSW, WS_CAPTION, WS_CHILD, WS_EX_DLGMODALFRAME,
+    WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
 };
 
 /// Static-control styles (`winuser.h`; windows-sys keeps them in a
@@ -53,6 +54,8 @@ const ID_SIDE: u16 = 104;
 const ID_CAMERA: u16 = 105;
 const ID_DASHBOARD: u16 = 106;
 const ID_LINK: u16 = 107;
+/// The screen checkboxes: `ID_SCREEN + index`.
+const ID_SCREEN: u16 = 200;
 
 /// Where the link goes.
 const PATREON: &str = "https://patreon.com/k_dutch";
@@ -78,6 +81,71 @@ fn pretty(name: &str) -> String {
     out
 }
 
+/// A monitor: its position on the desktop and whether it is the primary.
+struct Monitor {
+    x: i32,
+    y: i32,
+    primary: bool,
+}
+
+unsafe extern "system" fn collect_monitor(
+    monitor: HMONITOR,
+    _hdc: HDC,
+    _rect: *mut windows_sys::Win32::Foundation::RECT,
+    data: LPARAM,
+) -> windows_sys::core::BOOL {
+    let empty = windows_sys::Win32::Foundation::RECT {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+    let mut info = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        rcMonitor: empty,
+        rcWork: empty,
+        dwFlags: 0,
+    };
+    // SAFETY: `info` is a sized MONITORINFO and `monitor` the handle the
+    // enumeration passed.
+    if unsafe { GetMonitorInfoW(monitor, &mut info) } != 0 {
+        // SAFETY: `data` is the `&mut Vec<Monitor>` that `monitors` passed
+        // to the enumeration, which outlives it.
+        let list = unsafe { &mut *(data as *mut Vec<Monitor>) };
+        list.push(Monitor {
+            x: info.rcMonitor.left,
+            y: info.rcMonitor.top,
+            primary: info.dwFlags & MONITORINFOF_PRIMARY != 0,
+        });
+    }
+    1
+}
+
+/// The monitors left to right (then top to bottom), as the saver counts
+/// them (winit sorts its monitors the same way).
+fn monitors() -> Vec<Monitor> {
+    let mut list: Vec<Monitor> = Vec::new();
+    // SAFETY: the callback only touches the vector passed through `data`
+    // for the duration of the call.
+    unsafe {
+        EnumDisplayMonitors(
+            std::ptr::null_mut(),
+            std::ptr::null(),
+            Some(collect_monitor),
+            &mut list as *mut Vec<Monitor> as LPARAM,
+        );
+    }
+    list.sort_by_key(|m| (m.x, m.y));
+    if list.is_empty() {
+        list.push(Monitor {
+            x: 0,
+            y: 0,
+            primary: true,
+        });
+    }
+    list
+}
+
 /// The dialog's state, hung on the window.
 struct Dialog {
     level: HWND,
@@ -87,6 +155,8 @@ struct Dialog {
     side: HWND,
     camera: HWND,
     dashboard: HWND,
+    /// One checkbox per screen, left to right.
+    screens: Vec<HWND>,
     link: HWND,
     fonts: Vec<HFONT>,
     hand: windows_sys::Win32::UI::WindowsAndMessaging::HCURSOR,
@@ -119,7 +189,27 @@ impl Dialog {
         // SAFETY: a live checkbox of this dialog.
         s.dashboard =
             unsafe { SendMessageW(self.dashboard, BM_GETCHECK, 0, 0) } as usize == CHECKED;
+        s.monitors = self.screens_on();
         s.normalized()
+    }
+
+    /// The screen checkboxes' states.
+    fn screens_on(&self) -> Vec<bool> {
+        self.screens
+            .iter()
+            // SAFETY: live checkboxes of this dialog.
+            .map(|&c| unsafe { SendMessageW(c, BM_GETCHECK, 0, 0) } as usize == CHECKED)
+            .collect()
+    }
+
+    /// Every screen off is not allowed: the first comes back on.
+    fn keep_one_screen(&self) {
+        if !self.screens_on().iter().any(|&on| on)
+            && let Some(&first) = self.screens.first()
+        {
+            // SAFETY: a live checkbox of this dialog.
+            unsafe { SendMessageW(first, BM_SETCHECK, CHECKED, 0) };
+        }
     }
 
     /// Minutes per level only matter when the level is random.
@@ -155,6 +245,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 (ID_LEVEL, c) if u32::from(c) == CBN_SELCHANGE => {
                     if let Some(d) = state {
                         d.update_enabled();
+                    }
+                }
+                (id, c)
+                    if (ID_SCREEN..ID_SCREEN + 100).contains(&id) && u32::from(c) == BN_CLICKED =>
+                {
+                    if let Some(d) = state {
+                        d.keep_one_screen();
                     }
                 }
                 (ID_LINK, c) if u32::from(c) == STN_CLICKED => {
@@ -324,8 +421,10 @@ pub fn run(parent: Option<isize>) -> Result<bool> {
     const ROW: i32 = 34;
     let control_x = MARGIN + LABEL_W + 4;
     let control_w = WIDTH - MARGIN - control_x;
-    let rows = 6;
-    let height = 48 + rows * ROW + 30 + 44 + 28;
+    let rows = 7;
+    let all = monitors();
+    let screen_rows = (all.len() as i32 - 1) / 4;
+    let height = 48 + rows * ROW + 22 * screen_rows + 30 + 44 + 28;
 
     let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU;
     let ex_style: WINDOW_EX_STYLE = WS_EX_DLGMODALFRAME;
@@ -487,6 +586,35 @@ pub fn run(parent: Option<isize>) -> Result<bool> {
         .unwrap_or(0);
     let camera = combo(ID_CAMERA, y, &camera_items, camera_selected);
     y += ROW;
+    label("Screens", y);
+    // One checkbox per screen, left to right, the primary marked; four
+    // to a row.
+    let screens: Vec<HWND> = all
+        .iter()
+        .enumerate()
+        .map(|(i, m)| {
+            let title = if m.primary {
+                format!("{} (main)", i + 1)
+            } else {
+                (i + 1).to_string()
+            };
+            let (col, row) = (i % 4, i / 4);
+            let c = child(
+                "BUTTON",
+                &title,
+                BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP,
+                ID_SCREEN + i as u16,
+                control_x + col as i32 * 62,
+                y + 6 + row as i32 * 22,
+                if m.primary { 90 } else { 58 },
+                20,
+            );
+            // SAFETY: a live checkbox.
+            unsafe { SendMessageW(c, BM_SETCHECK, usize::from(settings.monitor_on(i)), 0) };
+            c
+        })
+        .collect();
+    y += ROW + 22 * screen_rows;
     let dashboard = child(
         "BUTTON",
         "Dashboard in the driver's view",
@@ -545,6 +673,7 @@ pub fn run(parent: Option<isize>) -> Result<bool> {
         side,
         camera,
         dashboard,
+        screens,
         link,
         fonts: vec![normal, bold, small],
         hand,

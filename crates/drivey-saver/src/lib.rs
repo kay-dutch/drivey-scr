@@ -78,23 +78,30 @@ fn screens_left_to_right(mtm: MainThreadMarker) -> Vec<Retained<NSScreen>> {
     screens
 }
 
-/// What a view's screen shows: the primary display (origin 0,0) is the
-/// middle, its neighbours left and right look out of the back seat.
-fn screen_role(view: &NSView, mtm: MainThreadMarker) -> ScreenRole {
-    let Some(screen) = view.window().and_then(|w| w.screen()) else {
-        return ScreenRole::Middle;
-    };
+/// The roles of every screen, left to right, under the saved monitor
+/// switches, and the position of `view`'s screen among them; `None`
+/// when the view has no screen yet.  The primary display (origin 0,0)
+/// is the middle when it is on.
+fn screen_roles(view: &NSView, mtm: MainThreadMarker) -> Option<(Vec<ScreenRole>, usize)> {
+    let screen = view.window().and_then(|w| w.screen())?;
     let origin = screen.frame().origin;
     let screens = screens_left_to_right(mtm);
     let primary = screens
         .iter()
         .position(|s| s.frame().origin.x == 0.0 && s.frame().origin.y == 0.0)
-        .unwrap_or(0) as i64;
+        .unwrap_or(0);
     let mine = screens
         .iter()
         .position(|s| s.frame().origin == origin)
-        .unwrap_or(0) as i64;
-    ScreenRole::from_offset(mine - primary)
+        .unwrap_or(0);
+    let settings = Settings::load();
+    let on: Vec<bool> = (0..screens.len()).map(|i| settings.monitor_on(i)).collect();
+    Some((ScreenRole::assign(&on, primary), mine))
+}
+
+/// What a view's screen shows (see [`screen_roles`]).
+fn screen_role(view: &NSView, mtm: MainThreadMarker) -> ScreenRole {
+    screen_roles(view, mtm).map_or(ScreenRole::Middle, |(roles, mine)| roles[mine])
 }
 
 /// A level on screen.
@@ -638,7 +645,12 @@ impl DriveyView {
         if role == ScreenRole::Blank {
             return;
         }
-        let panorama = !is_preview && NSScreen::screens(MainThreadMarker::from(self)).len() > 1;
+        let mtm = MainThreadMarker::from(self);
+        let panorama = !is_preview
+            && screen_roles(self, mtm).map_or_else(
+                || NSScreen::screens(mtm).len() > 1,
+                |(roles, _)| roles.iter().filter(|&&r| r != ScreenRole::Blank).count() > 1,
+            );
         match State::new(is_preview, role, panorama, self.backing_size()) {
             Ok(state) => *self.ivars().state.borrow_mut() = Some(state),
             Err(e) => {
@@ -679,6 +691,8 @@ struct SheetIvars {
     speed: Retained<NSPopUpButton>,
     cars: Retained<NSPopUpButton>,
     dashboard: Retained<NSButton>,
+    /// One per screen, left to right.
+    screens: Vec<Retained<NSButton>>,
 }
 
 define_class!(
@@ -708,6 +722,11 @@ define_class!(
                 side: SIDES.get(index(&iv.side)).copied().unwrap_or_default(),
                 camera: MOUNTS.get(index(&iv.camera)).copied().unwrap_or_default(),
                 dashboard: iv.dashboard.state() == NSControlStateValueOn,
+                monitors: iv
+                    .screens
+                    .iter()
+                    .map(|b| b.state() == NSControlStateValueOn)
+                    .collect(),
                 ..Settings::default()
             };
             settings.set_minutes_index(index(&iv.minutes));
@@ -730,6 +749,11 @@ define_class!(
             self.update_minutes();
         }
 
+        #[unsafe(method(screenToggled:))]
+        fn screen_toggled(&self, _sender: Option<&AnyObject>) {
+            self.keep_one_screen();
+        }
+
         #[unsafe(method(patreon:))]
         fn patreon(&self, _sender: Option<&AnyObject>) {
             if let Some(url) = NSURL::URLWithString(&NSString::from_str(PATREON_URL)) {
@@ -746,7 +770,7 @@ const PATREON_URL: &str = "https://patreon.com/k_dutch";
 impl SettingsSheet {
     /// Build the sheet showing `settings`.
     fn new(settings: Settings, mtm: MainThreadMarker) -> Retained<Self> {
-        let (w, h) = (440.0, 420.0);
+        let (w, h) = (440.0, 460.0);
         // SAFETY: a plain titled panel; the style and backing values are
         // ordinary constants.
         let window = unsafe {
@@ -884,6 +908,46 @@ impl SettingsSheet {
                 .unwrap_or(0) as isize,
         );
 
+        y -= 40.0;
+        label("Screens", 20.0, y + 3.0, 160.0);
+        // One checkbox per screen, left to right as the desktop has them,
+        // the primary marked; four to a row.
+        let all = screens_left_to_right(mtm);
+        let primary = all
+            .iter()
+            .position(|s| s.frame().origin.x == 0.0 && s.frame().origin.y == 0.0)
+            .unwrap_or(0);
+        let screens: Vec<Retained<NSButton>> = (0..all.len().max(1))
+            .map(|i| {
+                let title = if i == primary {
+                    format!("{} (main)", i + 1)
+                } else {
+                    (i + 1).to_string()
+                };
+                // SAFETY: no target yet; it is set once `this` exists.
+                let b = unsafe {
+                    NSButton::checkboxWithTitle_target_action(
+                        &NSString::from_str(&title),
+                        None,
+                        None,
+                        mtm,
+                    )
+                };
+                let (col, row) = (i % 4, i / 4);
+                b.setFrame(NSRect::new(
+                    NSPoint::new(180.0 + col as f64 * 62.0, y - row as f64 * 24.0),
+                    NSSize::new(if i == primary { 90.0 } else { 60.0 }, 26.0),
+                ));
+                b.setState(if settings.monitor_on(i) {
+                    NSControlStateValueOn
+                } else {
+                    NSControlStateValueOff
+                });
+                content.addSubview(&b);
+                b
+            })
+            .collect();
+
         let this = Self::alloc(mtm).set_ivars(SheetIvars {
             window,
             level,
@@ -893,6 +957,7 @@ impl SettingsSheet {
             speed,
             cars,
             dashboard,
+            screens,
         });
         // SAFETY: NSObject's plain init.
         let this: Retained<Self> = unsafe { msg_send![super(this), init] };
@@ -901,6 +966,10 @@ impl SettingsSheet {
         unsafe {
             this.ivars().level.setTarget(Some(&this));
             this.ivars().level.setAction(Some(sel!(levelChanged:)));
+            for b in &this.ivars().screens {
+                b.setTarget(Some(&this));
+                b.setAction(Some(sel!(screenToggled:)));
+            }
         }
         this.update_minutes();
 
@@ -948,6 +1017,16 @@ impl SettingsSheet {
 
     fn window(&self) -> Retained<NSWindow> {
         self.ivars().window.clone()
+    }
+
+    /// Every screen off is not allowed: the first comes back on.
+    fn keep_one_screen(&self) {
+        let screens = &self.ivars().screens;
+        if !screens.iter().any(|b| b.state() == NSControlStateValueOn)
+            && let Some(first) = screens.first()
+        {
+            first.setState(NSControlStateValueOn);
+        }
     }
 
     /// Minutes per level only matter when the level is random.

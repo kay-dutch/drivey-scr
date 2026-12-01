@@ -45,6 +45,22 @@ pub struct Options {
     pub size: (u32, u32),
     /// Frames per second to aim for; 0 = every vsync.
     pub fps: u32,
+    /// Which screens run it, left to right (see `Settings::monitors`).
+    pub monitors: Vec<bool>,
+}
+
+impl Options {
+    /// Whether screen `index` (left to right) is switched on.
+    fn monitor_on(&self, index: usize) -> bool {
+        self.monitors.get(index).copied().unwrap_or(true)
+    }
+
+    /// Roles for `count` screens whose primary is `primary`, honouring
+    /// the monitor switches.
+    fn roles(&self, count: usize, primary: usize) -> Vec<ScreenRole> {
+        let on: Vec<bool> = (0..count).map(|i| self.monitor_on(i)).collect();
+        ScreenRole::assign(&on, primary)
+    }
 }
 
 /// The level being driven, shared by every window.
@@ -94,6 +110,10 @@ pub struct App {
     timing: [f64; 4],
     cursor_origin: Option<(f64, f64)>,
     global_origin: Option<(f64, f64)>,
+    /// The monitors the saver covers, as (x, y, width, height) in desktop
+    /// pixels: the global mouse poll only counts movement on these, so
+    /// a screen switched off in the settings stays usable (Windows).
+    covered: Vec<(f64, f64, f64, f64)>,
     snapshots_taken: bool,
     error: Option<anyhow::Error>,
 }
@@ -127,6 +147,16 @@ impl App {
         self.options.mode == Mode::Saver
     }
 
+    /// Whether more than one screen shows the drive (then the views are
+    /// level and turned to meet at the edges).
+    fn panorama(&self) -> bool {
+        self.screens
+            .iter()
+            .filter(|s| s.role != ScreenRole::Blank)
+            .count()
+            > 1
+    }
+
     fn index_of(&self, id: WindowId) -> Option<usize> {
         self.screens.iter().position(|s| s.window.id() == id)
     }
@@ -143,11 +173,19 @@ impl App {
                 let primary = event_loop
                     .primary_monitor()
                     .and_then(|p| monitors.iter().position(|m| m.position() == p.position()))
-                    .unwrap_or(0) as i64;
+                    .unwrap_or(0);
+                let roles = self.options.roles(monitors.len(), primary);
+                tracing::info!(screens = monitors.len(), primary, ?roles, "screens");
+                // A screen switched off gets no window at all: the desktop
+                // stays visible and usable there (the owner's users watch
+                // things on it).  Screens that are on but have no view in
+                // the panorama are still covered, in black.
                 monitors
                     .iter()
+                    .zip(roles)
                     .enumerate()
-                    .map(|(i, m)| {
+                    .filter(|(i, _)| self.options.monitor_on(*i))
+                    .map(|(_, (m, role))| {
                         let attrs = Window::default_attributes()
                             .with_title("Drivey")
                             .with_decorations(false)
@@ -161,15 +199,17 @@ impl App {
                         } else {
                             attrs.with_fullscreen(Some(Fullscreen::Borderless(Some(m.clone()))))
                         };
-                        (attrs, ScreenRole::from_offset(i as i64 - primary))
+                        (attrs, role)
                     })
                     .collect()
             }
             Mode::Test(n) => {
                 let (w, h) = (480u32, 300u32);
-                let middle = (*n / 2) as i64;
+                let roles = self.options.roles(*n, *n / 2);
                 (0..*n)
-                    .map(|i| {
+                    .zip(roles)
+                    .filter(|(i, _)| self.options.monitor_on(*i))
+                    .map(|(i, role)| {
                         let attrs = Window::default_attributes()
                             .with_title(format!("Drivey monitor {}", i + 1))
                             .with_inner_size(PhysicalSize::new(w, h))
@@ -177,7 +217,7 @@ impl App {
                                 40 + (i as i32 % 3) * (w as i32 + 20),
                                 60 + (i as i32 / 3) * (h as i32 + 60),
                             ));
-                        (attrs, ScreenRole::from_offset(i as i64 - middle))
+                        (attrs, role)
                     })
                     .collect()
             }
@@ -201,6 +241,13 @@ impl App {
     fn create_windows(&mut self, event_loop: &ActiveEventLoop) -> Result<()> {
         let plan = self.window_plan(event_loop);
         for (i, (attrs, role)) in plan.into_iter().enumerate() {
+            if self.exits_on_input()
+                && let (Some(pos), Some(size)) = (attrs.position, attrs.inner_size)
+            {
+                let pos = pos.to_physical::<f64>(1.0);
+                let size = size.to_physical::<f64>(1.0);
+                self.covered.push((pos.x, pos.y, size.width, size.height));
+            }
             let window = Arc::new(event_loop.create_window(attrs).context("creating window")?);
             if let Mode::Preview(parent) = self.options.mode {
                 present::embed_in_parent(&window, parent);
@@ -375,6 +422,18 @@ impl App {
             self.global_origin = Some(pos);
             return false;
         }
+        // On a screen the saver leaves uncovered the mouse is the user's
+        // to use; only its arrival on a covered screen counts, from there.
+        if cfg!(windows)
+            && !self.covered.is_empty()
+            && !self
+                .covered
+                .iter()
+                .any(|&(x, y, w, h)| pos.0 >= x && pos.0 < x + w && pos.1 >= y && pos.1 < y + h)
+        {
+            self.global_origin = Some(pos);
+            return false;
+        }
         match self.global_origin {
             None => {
                 self.global_origin = Some(pos);
@@ -402,7 +461,7 @@ impl App {
         let t1 = Instant::now();
 
         let middle = self.options.mount;
-        let panorama = self.screens.len() > 1;
+        let panorama = self.panorama();
         let Some(gpu) = &self.gpu else { return };
         let screen = &mut self.screens[i];
         let frame = match screen.surface.get_current_texture() {
@@ -488,7 +547,7 @@ impl App {
         let Some(show) = self.drive.as_ref().and_then(|d| d.show.as_ref()) else {
             return;
         };
-        let panorama = self.screens.len() > 1;
+        let panorama = self.panorama();
         for (i, screen) in self.screens.iter().enumerate() {
             let (w, h) = (screen.config.width, screen.config.height);
             let aspect = f64::from(w) / f64::from(h.max(1));
@@ -707,6 +766,7 @@ pub fn run(options: Options, loader: Loader) -> Result<()> {
         timing: [0.0; 4],
         cursor_origin: None,
         global_origin: None,
+        covered: Vec::new(),
         snapshots_taken: false,
         error: None,
     };
