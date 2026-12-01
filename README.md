@@ -129,7 +129,6 @@ binary; `--levels-dir levels` reads them from disk for editing, and
 and `fract(x)` to the expression language, a `profile` attribute for a
 road that climbs and dives, and `traffic="false"`.
 
-[HANDOFF.md](HANDOFF.md) has the design, every decision and what is left.
 Releases are cut by tagging: bump the version in `Cargo.toml`, `git tag
 v0.1.0`, push the tag, and the `release` workflow builds the installer, the
 zips and the checksums.
