@@ -19,6 +19,29 @@ pub const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// Dither amplitude in shade units (Drivey.js `ditherMagnitude`).
 const DITHER_MAGNITUDE: f32 = 0.02;
 
+/// The graphics APIs to try first.  DirectX 12 on Windows: wgpu 30's
+/// Vulkan backend crashes Intel's older Vulkan drivers (UHD 620/630, the
+/// chip beside many GTX 1650s) while opening the device (wgpu#9845, a
+/// native crash that no handler sees), and turns a present that stalls
+/// for a second into a lost device (wgpu#9029).  Everything elsewhere.
+pub const PREFERRED_BACKENDS: wgpu::Backends = if cfg!(windows) {
+    wgpu::Backends::DX12
+} else {
+    wgpu::Backends::all()
+};
+
+/// A wgpu instance for `backends`; `WGPU_BACKEND=dx12|vulkan|gl` (and
+/// wgpu's other variables) override it.
+pub fn instance(backends: wgpu::Backends) -> wgpu::Instance {
+    wgpu::Instance::new(
+        wgpu::InstanceDescriptor {
+            backends,
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
+        }
+        .with_env(),
+    )
+}
+
 /// The GPU: adapter, device, queue.  (Surfaces keep their instance alive
 /// on their own.)
 #[derive(Debug)]
@@ -29,37 +52,105 @@ pub struct Gpu {
     pub device: wgpu::Device,
     /// Its queue.
     pub queue: wgpu::Queue,
+    /// Set when the driver reports the device lost (a driver reset, a
+    /// GPU switch on a hybrid laptop); everything on it is gone then.
+    lost: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Gpu {
     /// Pick an adapter (compatible with `surface` when given) and open a
     /// device.
+    ///
+    /// The power-saving GPU by default (`WGPU_POWER_PREF=high` asks for
+    /// the other one; `WGPU_BACKEND=dx12|vulkan|gl` picks the API).
+    /// Every adapter found is logged with its driver, and GPU errors that
+    /// nothing caught are logged instead of panicking, which is wgpu's
+    /// default and would end the screen saver.
     pub fn new(instance: &wgpu::Instance, surface: Option<&wgpu::Surface<'_>>) -> Result<Gpu> {
+        for adapter in pollster::block_on(instance.enumerate_adapters(wgpu::Backends::all())) {
+            let info = adapter.get_info();
+            tracing::info!(
+                name = %info.name,
+                backend = ?info.backend,
+                kind = ?info.device_type,
+                driver = %info.driver,
+                driver_info = %info.driver_info,
+                "adapter found"
+            );
+        }
+        let power_preference =
+            wgpu::PowerPreference::from_env().unwrap_or(wgpu::PowerPreference::LowPower);
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::LowPower,
+            power_preference,
             compatible_surface: surface,
             ..Default::default()
         }))
         .context("no graphics adapter")?;
         let info = adapter.get_info();
-        tracing::info!(name = %info.name, backend = ?info.backend, kind = ?info.device_type, "adapter");
+        tracing::info!(
+            name = %info.name,
+            backend = ?info.backend,
+            kind = ?info.device_type,
+            driver = %info.driver,
+            driver_info = %info.driver_info,
+            ?power_preference,
+            "adapter"
+        );
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("drivey"),
             ..Default::default()
         }))
         .context("opening the graphics device")?;
+
+        let errors = std::sync::atomic::AtomicU64::new(0);
+        device.on_uncaptured_error(std::sync::Arc::new(move |error: wgpu::Error| {
+            // The first few in full, then a reminder now and then: the same
+            // error tends to repeat every frame.
+            let n = errors.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if n < 10 || n.is_multiple_of(1000) {
+                tracing::error!(count = n + 1, %error, "GPU error");
+            }
+        }));
+        let lost = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = std::sync::Arc::clone(&lost);
+        device.set_device_lost_callback(move |reason, message| {
+            if reason != wgpu::DeviceLostReason::Destroyed {
+                tracing::error!(?reason, message, "GPU device lost");
+            }
+            flag.store(true, std::sync::atomic::Ordering::Release);
+        });
         Ok(Gpu {
             adapter,
             device,
             queue,
+            lost,
         })
     }
 
-    /// A headless GPU for dumps.
+    /// Whether the device is gone (see [`Gpu::new`]); a new [`Gpu`], and
+    /// new surfaces, renderers and scenes, are needed then.
+    ///
+    /// Polls the device without waiting first: wgpu delivers the lost
+    /// callback only from a poll, and a renderer that never waits on the
+    /// GPU would otherwise never hear of it.
+    pub fn is_lost(&self) -> bool {
+        let _ = self.device.poll(wgpu::PollType::Poll);
+        self.lost.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// A headless GPU for dumps: the preferred backends, then any.
     pub fn headless() -> Result<Gpu> {
-        let instance =
-            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
-        Gpu::new(&instance, None)
+        match Gpu::new(&instance(PREFERRED_BACKENDS), None) {
+            Ok(gpu) => Ok(gpu),
+            Err(e) if PREFERRED_BACKENDS != wgpu::Backends::all() => {
+                tracing::warn!(
+                    error = format_args!("{e:#}"),
+                    "trying every graphics backend"
+                );
+                Gpu::new(&instance(wgpu::Backends::all()), None)
+            }
+            Err(e) => Err(e),
+        }
     }
 }
 

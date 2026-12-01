@@ -114,6 +114,12 @@ pub struct App {
     /// pixels: the global mouse poll only counts movement on these, so
     /// a screen switched off in the settings stays usable (Windows).
     covered: Vec<(f64, f64, f64, f64)>,
+    /// Times the GPU state was rebuilt after a lost device.
+    recoveries: u32,
+    /// Frames skipped for a surface validation error (logged sparingly).
+    surface_errors: u64,
+    /// Test hook: destroy the device at this time (`DRIVEY_LOSE_DEVICE_AFTER`).
+    lose_device_after: Option<Duration>,
     snapshots_taken: bool,
     error: Option<anyhow::Error>,
 }
@@ -127,11 +133,17 @@ impl std::fmt::Debug for App {
     }
 }
 
-/// Whether the pointer has moved more than a few pixels: a real movement,
-/// not the jitter of a mouse on a desk.
-fn moved_far(origin: (f64, f64), pos: (f64, f64)) -> bool {
+/// How far the pointer must move to end the saver, in logical pixels
+/// (times the display scale for physical ones).  Windows' own classic
+/// threshold was 50; 10 physical pixels proved too eager on touchpads,
+/// where a tap or a resting finger moves the cursor.
+const MOVE_THRESHOLD: f64 = 30.0;
+
+/// Whether the pointer has moved more than `threshold` physical pixels: a
+/// real movement, not the jitter of a mouse on a desk.
+fn moved_far(origin: (f64, f64), pos: (f64, f64), threshold: f64) -> bool {
     let (dx, dy) = (pos.0 - origin.0, pos.1 - origin.1);
-    dx * dx + dy * dy > 10.0 * 10.0
+    dx * dx + dy * dy > threshold * threshold
 }
 
 /// The sim steps at most this often, whichever window asks first.
@@ -259,48 +271,7 @@ impl App {
             if !matches!(self.options.mode, Mode::Preview(_)) {
                 window.focus_window();
             }
-            let surface = self
-                .instance
-                .create_surface(Arc::clone(&window))
-                .context("creating the surface")?;
-            if self.gpu.is_none() {
-                self.gpu = Some(Gpu::new(&self.instance, Some(&surface))?);
-            }
-            let gpu = self.gpu.as_ref().expect("just created");
-            let size = window.inner_size();
-            let caps = surface.get_capabilities(&gpu.adapter);
-            // Like WebGL: shader values go to the screen unchanged, so prefer
-            // a format without the sRGB tag.
-            let format = caps
-                .formats
-                .iter()
-                .copied()
-                .find(|f| !f.is_srgb())
-                .or_else(|| caps.formats.first().copied())
-                .context("surface has no formats")?;
-            let mut config = surface
-                .get_default_config(&gpu.adapter, size.width.max(1), size.height.max(1))
-                .context("surface is not supported by the adapter")?;
-            config.format = format;
-            config.view_formats = vec![];
-            surface.configure(&gpu.device, &config);
-            tracing::info!(
-                window = i + 1,
-                ?role,
-                ?format,
-                present = ?config.present_mode,
-                width = config.width,
-                height = config.height,
-                "surface"
-            );
-            let renderer = Renderer::new(gpu, format, config.width, config.height);
-            self.screens.push(Screen {
-                window,
-                surface,
-                config,
-                renderer,
-                role,
-            });
+            self.add_screen(window, role, i)?;
         }
         let schedule = Schedule::new(
             self.options.levels.clone(),
@@ -320,6 +291,95 @@ impl App {
         for screen in &self.screens {
             screen.window.request_redraw();
         }
+        Ok(())
+    }
+
+    /// Give `window` a surface and a renderer on the GPU (opening the GPU
+    /// with the first window) and add it to the screens.
+    fn add_screen(&mut self, window: Arc<Window>, role: ScreenRole, i: usize) -> Result<()> {
+        let mut surface = self
+            .instance
+            .create_surface(Arc::clone(&window))
+            .context("creating the surface")?;
+        if self.gpu.is_none() {
+            match Gpu::new(&self.instance, Some(&surface)) {
+                Ok(gpu) => self.gpu = Some(gpu),
+                // No DirectX 12 adapter (Windows): any backend will do.
+                Err(e) if drivey_gpu::PREFERRED_BACKENDS != wgpu::Backends::all() => {
+                    tracing::warn!(
+                        error = format_args!("{e:#}"),
+                        "trying every graphics backend"
+                    );
+                    self.instance = drivey_gpu::instance(wgpu::Backends::all());
+                    surface = self
+                        .instance
+                        .create_surface(Arc::clone(&window))
+                        .context("creating the surface")?;
+                    self.gpu = Some(Gpu::new(&self.instance, Some(&surface))?);
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        let gpu = self.gpu.as_ref().context("no GPU")?;
+        let size = window.inner_size();
+        let caps = surface.get_capabilities(&gpu.adapter);
+        // Like WebGL: shader values go to the screen unchanged, so prefer
+        // a format without the sRGB tag.
+        let format = caps
+            .formats
+            .iter()
+            .copied()
+            .find(|f| !f.is_srgb())
+            .or_else(|| caps.formats.first().copied())
+            .context("surface has no formats")?;
+        let mut config = surface
+            .get_default_config(&gpu.adapter, size.width.max(1), size.height.max(1))
+            .context("surface is not supported by the adapter")?;
+        config.format = format;
+        config.view_formats = vec![];
+        surface.configure(&gpu.device, &config);
+        tracing::info!(
+            window = i + 1,
+            ?role,
+            ?format,
+            present = ?config.present_mode,
+            width = config.width,
+            height = config.height,
+            "surface"
+        );
+        let renderer = Renderer::new(gpu, format, config.width, config.height);
+        self.screens.push(Screen {
+            window,
+            surface,
+            config,
+            renderer,
+            role,
+        });
+        Ok(())
+    }
+
+    /// After the driver lost the device (a driver reset, a GPU switch on
+    /// a hybrid laptop): open the GPU again, give every window a new
+    /// surface and renderer, and upload the level again.  The windows,
+    /// the drive and the car carry on.
+    fn recover_gpu(&mut self) -> Result<()> {
+        tracing::warn!(recoveries = self.recoveries, "rebuilding the GPU state");
+        let windows: Vec<(Arc<Window>, ScreenRole)> =
+            self.screens.drain(..).map(|s| (s.window, s.role)).collect();
+        self.gpu = None;
+        for (i, (window, role)) in windows.into_iter().enumerate() {
+            self.add_screen(window, role, i)?;
+        }
+        let gpu = self.gpu.as_ref().context("no GPU")?;
+        if let Some(show) = self.drive.as_mut().and_then(|d| d.show.as_mut()) {
+            show.scene = Scene::new(
+                gpu,
+                &show.loaded.level,
+                &show.loaded.models,
+                &show.loaded.car_models,
+            );
+        }
+        tracing::info!("GPU state rebuilt");
         Ok(())
     }
 
@@ -415,10 +475,11 @@ impl App {
     /// Poll the desktop-wide pointer position: true once it has moved a
     /// few pixels from where it was after start-up.
     fn mouse_moved_globally(&mut self) -> bool {
+        // A failed read (another desktop, say) is no sample, not a jump.
         let Some(pos) = present::global_mouse_position() else {
             return false;
         };
-        if self.started.elapsed() < Duration::from_millis(500) {
+        if self.started.elapsed() < INPUT_GRACE {
             self.global_origin = Some(pos);
             return false;
         }
@@ -439,15 +500,76 @@ impl App {
                 self.global_origin = Some(pos);
                 false
             }
-            Some(origin) => moved_far(origin, pos),
+            Some(origin) => {
+                let threshold = self.move_threshold();
+                let far = moved_far(origin, pos, threshold);
+                if far {
+                    tracing::info!(
+                        detector = "cursor poll",
+                        dx = pos.0 - origin.0,
+                        dy = pos.1 - origin.1,
+                        threshold,
+                        elapsed_s = self.started.elapsed().as_secs_f64(),
+                        "pointer moved"
+                    );
+                }
+                far
+            }
         }
     }
 
+    /// [`MOVE_THRESHOLD`] in physical pixels, at the first screen's scale.
+    fn move_threshold(&self) -> f64 {
+        let scale = self
+            .screens
+            .first()
+            .map_or(1.0, |s| s.window.scale_factor());
+        MOVE_THRESHOLD * scale
+    }
+
     fn redraw(&mut self, event_loop: &ActiveEventLoop, i: usize) {
+        // `DRIVEY_LOSE_DEVICE_AFTER=S`: destroy the device after S seconds,
+        // to try the recovery below without a misbehaving driver.
+        if let Some(after) = self.lose_device_after
+            && self.started.elapsed() >= after
+            && let Some(gpu) = &self.gpu
+        {
+            self.lose_device_after = None;
+            tracing::warn!("destroying the GPU device on purpose");
+            gpu.device.destroy();
+        }
+        if self.gpu.as_ref().is_some_and(Gpu::is_lost) {
+            // A few rebuilds, then give up: a driver that keeps dropping the
+            // device will not do better on the tenth try.
+            const MAX_RECOVERIES: u32 = 3;
+            let result = if self.recoveries < MAX_RECOVERIES {
+                self.recoveries += 1;
+                self.recover_gpu()
+            } else {
+                Err(anyhow::anyhow!(
+                    "the GPU device was lost {MAX_RECOVERIES} times"
+                ))
+            };
+            if let Err(e) = result {
+                tracing::error!(
+                    error = format_args!("{e:#}"),
+                    "giving up on the GPU, exiting"
+                );
+                event_loop.exit();
+            }
+            return;
+        }
         if let Some(limit) = self.options.exit_after
             && self.started.elapsed() >= limit
         {
             tracing::info!(frames = self.frames, "time is up, exiting");
+            event_loop.exit();
+            return;
+        }
+        if let Mode::Preview(parent) = self.options.mode
+            && !present::parent_alive(parent)
+        {
+            tracing::info!("the host's preview window is gone, exiting");
             event_loop.exit();
             return;
         }
@@ -463,12 +585,27 @@ impl App {
         let middle = self.options.mount;
         let panorama = self.panorama();
         let Some(gpu) = &self.gpu else { return };
-        let screen = &mut self.screens[i];
+        let Some(screen) = self.screens.get_mut(i) else {
+            return;
+        };
         let frame = match screen.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(t)
             | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
-            wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
+            wgpu::CurrentSurfaceTexture::Outdated => {
                 screen.surface.configure(&gpu.device, &screen.config);
+                screen.window.request_redraw();
+                return;
+            }
+            wgpu::CurrentSurfaceTexture::Lost => {
+                // A lost surface needs creating again, not just configuring.
+                tracing::warn!(window = i + 1, "surface lost, creating it again");
+                match self.instance.create_surface(Arc::clone(&screen.window)) {
+                    Ok(surface) => {
+                        surface.configure(&gpu.device, &screen.config);
+                        screen.surface = surface;
+                    }
+                    Err(e) => tracing::error!(error = %e, "could not create the surface again"),
+                }
                 screen.window.request_redraw();
                 return;
             }
@@ -477,7 +614,14 @@ impl App {
                 return;
             }
             wgpu::CurrentSurfaceTexture::Validation => {
-                tracing::error!(window = i + 1, "surface validation error, frame skipped");
+                self.surface_errors += 1;
+                if self.surface_errors <= 10 || self.surface_errors.is_multiple_of(1000) {
+                    tracing::error!(
+                        window = i + 1,
+                        count = self.surface_errors,
+                        "surface validation error, frame skipped"
+                    );
+                }
                 return;
             }
         };
@@ -629,6 +773,9 @@ impl ApplicationHandler<Tick> for App {
         let Some(i) = self.index_of(id) else { return };
         match event {
             WindowEvent::RedrawRequested => self.redraw(event_loop, i),
+            WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
+                tracing::info!(window = i + 1, scale_factor, "display scale changed");
+            }
             WindowEvent::Resized(size) => {
                 if let Some(gpu) = &self.gpu
                     && size.width > 0
@@ -643,16 +790,19 @@ impl ApplicationHandler<Tick> for App {
                 }
             }
             WindowEvent::CloseRequested | WindowEvent::Destroyed => event_loop.exit(),
-            WindowEvent::Occluded(hidden) if !self.exits_on_input() => {
+            WindowEvent::Occluded(hidden) => {
                 tracing::info!(window = i + 1, hidden, "window occlusion changed");
             }
-            WindowEvent::Focused(focused) if !self.exits_on_input() => {
+            WindowEvent::Focused(focused) => {
                 tracing::info!(window = i + 1, focused, "window focus changed");
             }
             WindowEvent::KeyboardInput {
                 event:
                     KeyEvent {
                         logical_key,
+                        physical_key,
+                        location,
+                        repeat,
                         state: ElementState::Pressed,
                         ..
                     },
@@ -662,12 +812,19 @@ impl ApplicationHandler<Tick> for App {
                 if self.exits_on_input() {
                     // Windows reports keys already down when the window gains
                     // focus (the Enter that pressed the host's Preview button);
-                    // those, and anything in the first moments, do not count.
-                    if is_synthetic || self.started.elapsed() < INPUT_GRACE {
-                        tracing::debug!(is_synthetic, ?logical_key, "ignoring early key");
+                    // those, anything in the first moments, and the auto-repeat
+                    // of a key held since before, do not count.
+                    if is_synthetic || repeat || self.started.elapsed() < INPUT_GRACE {
+                        tracing::debug!(is_synthetic, repeat, ?logical_key, "ignoring key");
                         return;
                     }
-                    tracing::info!(?logical_key, "key pressed, exiting");
+                    tracing::info!(
+                        ?logical_key,
+                        ?physical_key,
+                        ?location,
+                        elapsed_s = self.started.elapsed().as_secs_f64(),
+                        "key pressed, exiting"
+                    );
                     event_loop.exit();
                     return;
                 }
@@ -684,12 +841,30 @@ impl ApplicationHandler<Tick> for App {
             }
             WindowEvent::MouseInput {
                 state: ElementState::Pressed,
-                ..
-            }
-            | WindowEvent::MouseWheel { .. }
-            | WindowEvent::Touch(_) => {
+                button,
+                device_id,
+            } => {
                 if self.exits_on_input() && self.started.elapsed() >= INPUT_GRACE {
-                    tracing::info!("mouse or touch input, exiting");
+                    tracing::info!(?button, ?device_id, "mouse button, exiting");
+                    event_loop.exit();
+                }
+            }
+            WindowEvent::MouseWheel {
+                delta, device_id, ..
+            } => {
+                if self.exits_on_input() && self.started.elapsed() >= INPUT_GRACE {
+                    tracing::info!(?delta, ?device_id, "mouse wheel, exiting");
+                    event_loop.exit();
+                }
+            }
+            // Only a touch that begins: a pen hovering over a convertible's
+            // screen reports moves, and those are not a user's touch.
+            WindowEvent::Touch(touch) => {
+                if self.exits_on_input()
+                    && touch.phase == winit::event::TouchPhase::Started
+                    && self.started.elapsed() >= INPUT_GRACE
+                {
+                    tracing::info!(device_id = ?touch.device_id, "touch, exiting");
                     event_loop.exit();
                 }
             }
@@ -707,8 +882,16 @@ impl ApplicationHandler<Tick> for App {
                 match self.cursor_origin {
                     None => self.cursor_origin = Some(pos),
                     Some(origin) => {
-                        if moved_far(origin, pos) {
-                            tracing::info!("mouse moved, exiting");
+                        let threshold = self.move_threshold();
+                        if moved_far(origin, pos, threshold) {
+                            tracing::info!(
+                                detector = "window event",
+                                dx = pos.0 - origin.0,
+                                dy = pos.1 - origin.1,
+                                threshold,
+                                elapsed_s = self.started.elapsed().as_secs_f64(),
+                                "mouse moved, exiting"
+                            );
                             event_loop.exit();
                         }
                     }
@@ -752,8 +935,7 @@ pub fn run(options: Options, loader: Loader) -> Result<()> {
             })
             .context("starting the pacing thread")?;
     }
-    let instance =
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+    let instance = drivey_gpu::instance(drivey_gpu::PREFERRED_BACKENDS);
     let mut app = App {
         options,
         loader,
@@ -767,6 +949,13 @@ pub fn run(options: Options, loader: Loader) -> Result<()> {
         cursor_origin: None,
         global_origin: None,
         covered: Vec::new(),
+        recoveries: 0,
+        surface_errors: 0,
+        lose_device_after: std::env::var("DRIVEY_LOSE_DEVICE_AFTER")
+            .ok()
+            .and_then(|v| v.parse::<f64>().ok())
+            .filter(|s| s.is_finite() && *s >= 0.0)
+            .map(Duration::from_secs_f64),
         snapshots_taken: false,
         error: None,
     };

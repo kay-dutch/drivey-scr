@@ -7,7 +7,8 @@ pub mod render;
 
 pub use loader::{Loaded, Loader};
 pub use render::{
-    CarInstance, DUMP_FORMAT, Frame, Gpu, Offscreen, Renderer, Scene, render_to_rgba,
+    CarInstance, DUMP_FORMAT, Frame, Gpu, Offscreen, PREFERRED_BACKENDS, Renderer, Scene, instance,
+    render_to_rgba,
 };
 
 /// Write RGBA8 rows as a PNG.

@@ -62,6 +62,23 @@ pub fn embed_in_parent(window: &Window, parent: isize) {
     }
 }
 
+/// Whether the host's window (the preview's parent) still exists; always
+/// true elsewhere.
+pub fn parent_alive(parent: isize) -> bool {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::HWND;
+        use windows_sys::Win32::UI::WindowsAndMessaging::IsWindow;
+        // SAFETY: IsWindow accepts any value and only reports on it.
+        unsafe { IsWindow(parent as HWND) != 0 }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = parent;
+        true
+    }
+}
+
 /// Where the mouse pointer is on the whole desktop, regardless of which
 /// window has focus.  Saver mode polls this so it exits on movement even
 /// when another window stole the focus.
