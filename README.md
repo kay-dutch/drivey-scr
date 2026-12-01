@@ -154,4 +154,4 @@ If the drive keeps you company, [support the project on Patreon](https://patreon
 [badge-rust]: https://img.shields.io/badge/Rust-%23000000.svg?style=for-the-badge&logo=rust&logoColor=white
 [badge-release]: https://img.shields.io/github/v/release/kay-dutch/drivey-scr?style=for-the-badge&color=F58F2A&label=release
 [badge-ci]: https://img.shields.io/github/actions/workflow/status/kay-dutch/drivey-scr/ci.yml?style=for-the-badge&label=CI
-[badge-platforms]: https://img.shields.io/badge/macOS%20%7C%20Windows-screen%20saver-1a0d03?style=for-the-badge
+[badge-platforms]: https://img.shields.io/badge/macOS%20%7C%20Windows-screen%20saver-F58F2A?style=for-the-badge
