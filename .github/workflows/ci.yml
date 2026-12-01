@@ -1,0 +1,49 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    # The two platforms the saver ships on. No Linux: nothing is built
+    # for it, and a red run there would mean a missing system library,
+    # not a fault.
+    name: check (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Format
+        run: cargo fmt --all --check
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Test
+        run: cargo test --workspace --locked
+
+      # A frame of the Industrial Zone after 20 s of driving, through the
+      # real modeller and renderer. Runners have no GPU to speak of
+      # (Metal in the macOS VM, WARP on Windows), so this may fail for
+      # want of an adapter rather than a fault; it does not fail the run.
+      - name: Headless render
+        continue-on-error: true
+        run: cargo run --release --locked -p drivey-scr -- --dump dump.png --level IndustrialZone --seed 1 --seconds 20 --size 1280x720
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: dump-${{ matrix.os }}
+          path: dump.png
+          if-no-files-found: ignore

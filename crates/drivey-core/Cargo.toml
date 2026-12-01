@@ -1,0 +1,21 @@
+[package]
+name = "drivey-core"
+description = "Drivey's road, level modeller, car and rendering data, platform independent"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+glam.workspace = true
+lyon.workspace = true
+fastrand.workspace = true
+bytemuck.workspace = true
+serde.workspace = true
+toml.workspace = true
+roxmltree.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true

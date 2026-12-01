@@ -1,0 +1,718 @@
+//! The windowed modes on winit 0.30: full screen on every monitor (the
+//! saver), `--test N` small windows, one window, or the Windows preview.
+//! One GPU device and one drive serve every window: the primary display
+//! is the middle screen with the chosen camera, its neighbours continue
+//! the view to the left and right as a seamless panorama, any other
+//! screen stays black.  Adapted from NoSignal's
+//! `App` (MIT).
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result};
+use drivey_core::Schedule;
+use drivey_core::camera::{Mount, ScreenRole};
+use winit::application::ApplicationHandler;
+use winit::dpi::{PhysicalPosition, PhysicalSize};
+use winit::event::{ElementState, KeyEvent, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::keyboard::{Key, NamedKey};
+use winit::monitor::MonitorHandle;
+use winit::window::{Fullscreen, Window, WindowAttributes, WindowId, WindowLevel};
+
+use crate::cli::Mode;
+use crate::{present, priority};
+use drivey_gpu::{DUMP_FORMAT, Frame, Gpu, Loaded, Loader, Renderer, Scene, render_to_rgba};
+
+/// What to run and how.
+#[derive(Debug, Clone)]
+pub struct Options {
+    /// Saver, test windows, one window or the Windows preview.
+    pub mode: Mode,
+    /// Levels to rotate through (one = fixed).
+    pub levels: Vec<String>,
+    /// Minutes per level; `None` = never switch.
+    pub period: Option<Duration>,
+    /// Camera mount on the middle screen.
+    pub mount: Mount,
+    /// Quit after this long.
+    pub exit_after: Option<Duration>,
+    /// Save PNGs of every window after this long.
+    pub snapshot_after: Option<Duration>,
+    /// Seed for roads, cityscapes, clouds and the level order.
+    pub seed: u64,
+    /// Size of the single window.
+    pub size: (u32, u32),
+    /// Frames per second to aim for; 0 = every vsync.
+    pub fps: u32,
+}
+
+/// The level being driven, shared by every window.
+struct Show {
+    loaded: Loaded,
+    scene: Scene,
+    fade: f32,
+}
+
+/// The one drive all windows look at.
+struct Drive {
+    schedule: Schedule,
+    show: Option<Show>,
+    last_step: Instant,
+    loads: u64,
+    /// The next level, modelled on a thread while this one runs: Star
+    /// Gate takes half a second, too long a freeze at the switch.
+    preload: Option<Preload>,
+}
+
+/// A level being modelled in the background.
+struct Preload {
+    name: String,
+    result: std::sync::mpsc::Receiver<Result<Loaded>>,
+}
+
+/// One window with its surface and its role.
+struct Screen {
+    window: Arc<Window>,
+    surface: wgpu::Surface<'static>,
+    config: wgpu::SurfaceConfiguration,
+    renderer: Renderer,
+    role: ScreenRole,
+}
+
+/// The winit application.
+pub struct App {
+    options: Options,
+    loader: Loader,
+    instance: wgpu::Instance,
+    gpu: Option<Gpu>,
+    screens: Vec<Screen>,
+    drive: Option<Drive>,
+    started: Instant,
+    frames: u64,
+    /// Seconds spent per stage since the last report, for the debug log.
+    timing: [f64; 4],
+    cursor_origin: Option<(f64, f64)>,
+    global_origin: Option<(f64, f64)>,
+    snapshots_taken: bool,
+    error: Option<anyhow::Error>,
+}
+
+impl std::fmt::Debug for App {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("App")
+            .field("options", &self.options)
+            .field("screens", &self.screens.len())
+            .finish()
+    }
+}
+
+/// Whether the pointer has moved more than a few pixels: a real movement,
+/// not the jitter of a mouse on a desk.
+fn moved_far(origin: (f64, f64), pos: (f64, f64)) -> bool {
+    let (dx, dy) = (pos.0 - origin.0, pos.1 - origin.1);
+    dx * dx + dy * dy > 10.0 * 10.0
+}
+
+/// The sim steps at most this often, whichever window asks first.
+const MIN_STEP: Duration = Duration::from_millis(4);
+
+/// Input in the first moments after the windows appear is the host's
+/// (synthetic key states, a stray Alt from the control panel's Preview
+/// button, the click that launched us), not the user's.
+const INPUT_GRACE: Duration = Duration::from_millis(1000);
+
+impl App {
+    fn exits_on_input(&self) -> bool {
+        self.options.mode == Mode::Saver
+    }
+
+    fn index_of(&self, id: WindowId) -> Option<usize> {
+        self.screens.iter().position(|s| s.window.id() == id)
+    }
+
+    /// Window attributes and screen roles for the mode.
+    fn window_plan(&self, event_loop: &ActiveEventLoop) -> Vec<(WindowAttributes, ScreenRole)> {
+        match &self.options.mode {
+            Mode::Saver => {
+                let mut monitors: Vec<MonitorHandle> = event_loop.available_monitors().collect();
+                monitors.sort_by_key(|m| (m.position().x, m.position().y));
+                if monitors.is_empty() {
+                    monitors.extend(event_loop.primary_monitor());
+                }
+                let primary = event_loop
+                    .primary_monitor()
+                    .and_then(|p| monitors.iter().position(|m| m.position() == p.position()))
+                    .unwrap_or(0) as i64;
+                monitors
+                    .iter()
+                    .enumerate()
+                    .map(|(i, m)| {
+                        let attrs = Window::default_attributes()
+                            .with_title("Drivey")
+                            .with_decorations(false)
+                            .with_position(m.position())
+                            .with_inner_size(m.size())
+                            .with_window_level(WindowLevel::AlwaysOnTop);
+                        // On macOS the window goes into "simple" fullscreen
+                        // after creation instead (no Spaces animation).
+                        let attrs = if cfg!(target_os = "macos") {
+                            attrs
+                        } else {
+                            attrs.with_fullscreen(Some(Fullscreen::Borderless(Some(m.clone()))))
+                        };
+                        (attrs, ScreenRole::from_offset(i as i64 - primary))
+                    })
+                    .collect()
+            }
+            Mode::Test(n) => {
+                let (w, h) = (480u32, 300u32);
+                let middle = (*n / 2) as i64;
+                (0..*n)
+                    .map(|i| {
+                        let attrs = Window::default_attributes()
+                            .with_title(format!("Drivey monitor {}", i + 1))
+                            .with_inner_size(PhysicalSize::new(w, h))
+                            .with_position(PhysicalPosition::new(
+                                40 + (i as i32 % 3) * (w as i32 + 20),
+                                60 + (i as i32 / 3) * (h as i32 + 60),
+                            ));
+                        (attrs, ScreenRole::from_offset(i as i64 - middle))
+                    })
+                    .collect()
+            }
+            Mode::Window => vec![(
+                Window::default_attributes()
+                    .with_title("Drivey")
+                    .with_inner_size(PhysicalSize::new(self.options.size.0, self.options.size.1)),
+                ScreenRole::Middle,
+            )],
+            Mode::Preview(_) => vec![(
+                Window::default_attributes()
+                    .with_title("Drivey preview")
+                    .with_decorations(false)
+                    .with_visible(false),
+                ScreenRole::Middle,
+            )],
+            Mode::Dump { .. } | Mode::Configure { .. } => Vec::new(),
+        }
+    }
+
+    fn create_windows(&mut self, event_loop: &ActiveEventLoop) -> Result<()> {
+        let plan = self.window_plan(event_loop);
+        for (i, (attrs, role)) in plan.into_iter().enumerate() {
+            let window = Arc::new(event_loop.create_window(attrs).context("creating window")?);
+            if let Mode::Preview(parent) = self.options.mode {
+                present::embed_in_parent(&window, parent);
+            }
+            if self.exits_on_input() {
+                window.set_cursor_visible(false);
+                present::simple_fullscreen(&window);
+            }
+            if !matches!(self.options.mode, Mode::Preview(_)) {
+                window.focus_window();
+            }
+            let surface = self
+                .instance
+                .create_surface(Arc::clone(&window))
+                .context("creating the surface")?;
+            if self.gpu.is_none() {
+                self.gpu = Some(Gpu::new(&self.instance, Some(&surface))?);
+            }
+            let gpu = self.gpu.as_ref().expect("just created");
+            let size = window.inner_size();
+            let caps = surface.get_capabilities(&gpu.adapter);
+            // Like WebGL: shader values go to the screen unchanged, so prefer
+            // a format without the sRGB tag.
+            let format = caps
+                .formats
+                .iter()
+                .copied()
+                .find(|f| !f.is_srgb())
+                .or_else(|| caps.formats.first().copied())
+                .context("surface has no formats")?;
+            let mut config = surface
+                .get_default_config(&gpu.adapter, size.width.max(1), size.height.max(1))
+                .context("surface is not supported by the adapter")?;
+            config.format = format;
+            config.view_formats = vec![];
+            surface.configure(&gpu.device, &config);
+            tracing::info!(
+                window = i + 1,
+                ?role,
+                ?format,
+                present = ?config.present_mode,
+                width = config.width,
+                height = config.height,
+                "surface"
+            );
+            let renderer = Renderer::new(gpu, format, config.width, config.height);
+            self.screens.push(Screen {
+                window,
+                surface,
+                config,
+                renderer,
+                role,
+            });
+        }
+        let schedule = Schedule::new(
+            self.options.levels.clone(),
+            self.options.period,
+            self.started.elapsed(),
+            self.options.seed,
+        );
+        let first = schedule.level().to_string();
+        self.drive = Some(Drive {
+            schedule,
+            show: None,
+            last_step: Instant::now(),
+            loads: 0,
+            preload: None,
+        });
+        self.load_show(&first)?;
+        for screen in &self.screens {
+            screen.window.request_redraw();
+        }
+        Ok(())
+    }
+
+    /// Load `name`, replacing what every window shows.
+    fn load_show(&mut self, name: &str) -> Result<()> {
+        let gpu = self.gpu.as_ref().context("no GPU")?;
+        let drive = self.drive.as_mut().context("no drive")?;
+        let loaded = match drive.preload.take() {
+            Some(preload) if preload.name == name => {
+                let started = Instant::now();
+                let loaded = preload
+                    .result
+                    .recv()
+                    .context("the preloading thread died")??;
+                tracing::debug!(
+                    level = name,
+                    waited_ms = started.elapsed().as_millis(),
+                    "took the preloaded level"
+                );
+                loaded
+            }
+            _ => {
+                let seed = self.options.seed.wrapping_add(drive.loads);
+                drive.loads += 1;
+                self.loader.load(name, seed)?
+            }
+        };
+        let scene = Scene::new(gpu, &loaded.level, &loaded.models, &loaded.car_models);
+        drive.show = Some(Show {
+            loaded,
+            scene,
+            fade: 1.0,
+        });
+        self.preload();
+        Ok(())
+    }
+
+    /// Start modelling the level after this one on a thread.
+    fn preload(&mut self) {
+        let Some(drive) = self.drive.as_mut() else {
+            return;
+        };
+        let Some(name) = drive.schedule.upcoming() else {
+            return;
+        };
+        let name = name.to_string();
+        let seed = self.options.seed.wrapping_add(drive.loads);
+        drive.loads += 1;
+        let loader = self.loader.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let spawned = std::thread::Builder::new()
+            .name("drivey-preload".into())
+            .spawn({
+                let name = name.clone();
+                move || {
+                    let _ = tx.send(loader.load(&name, seed));
+                }
+            });
+        match spawned {
+            Ok(_) => drive.preload = Some(Preload { name, result: rx }),
+            Err(e) => tracing::warn!(error = %e, "no preloading thread; levels load at the switch"),
+        }
+    }
+
+    /// Advance the rotation and the car (once per frame set, whichever
+    /// window redraws first).
+    fn advance(&mut self) {
+        let now = self.started.elapsed();
+        let Some(drive) = self.drive.as_mut() else {
+            return;
+        };
+        let (showing, changed) = drive.schedule.tick(now);
+        let retry = drive.show.is_none() && self.frames.is_multiple_of(600);
+        if (changed || retry)
+            && let Err(e) = self.load_show(&showing.level)
+        {
+            tracing::error!(level = %showing.level, error = format_args!("{e:#}"), "could not load level");
+        }
+        let Some(drive) = self.drive.as_mut() else {
+            return;
+        };
+        let Some(show) = drive.show.as_mut() else {
+            return;
+        };
+        show.fade = showing.fade;
+        let elapsed = drive.last_step.elapsed();
+        if elapsed >= MIN_STEP {
+            drive.last_step = Instant::now();
+            show.loaded.step(elapsed.as_secs_f64());
+        }
+    }
+
+    /// Poll the desktop-wide pointer position: true once it has moved a
+    /// few pixels from where it was after start-up.
+    fn mouse_moved_globally(&mut self) -> bool {
+        let Some(pos) = present::global_mouse_position() else {
+            return false;
+        };
+        if self.started.elapsed() < Duration::from_millis(500) {
+            self.global_origin = Some(pos);
+            return false;
+        }
+        match self.global_origin {
+            None => {
+                self.global_origin = Some(pos);
+                false
+            }
+            Some(origin) => moved_far(origin, pos),
+        }
+    }
+
+    fn redraw(&mut self, event_loop: &ActiveEventLoop, i: usize) {
+        if let Some(limit) = self.options.exit_after
+            && self.started.elapsed() >= limit
+        {
+            tracing::info!(frames = self.frames, "time is up, exiting");
+            event_loop.exit();
+            return;
+        }
+        if self.exits_on_input() && self.mouse_moved_globally() {
+            tracing::info!("mouse moved, exiting");
+            event_loop.exit();
+            return;
+        }
+        let t0 = Instant::now();
+        self.advance();
+        let t1 = Instant::now();
+
+        let middle = self.options.mount;
+        let panorama = self.screens.len() > 1;
+        let Some(gpu) = &self.gpu else { return };
+        let screen = &mut self.screens[i];
+        let frame = match screen.surface.get_current_texture() {
+            wgpu::CurrentSurfaceTexture::Success(t)
+            | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
+            wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
+                screen.surface.configure(&gpu.device, &screen.config);
+                screen.window.request_redraw();
+                return;
+            }
+            wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
+                screen.window.request_redraw();
+                return;
+            }
+            wgpu::CurrentSurfaceTexture::Validation => {
+                tracing::error!(window = i + 1, "surface validation error, frame skipped");
+                return;
+            }
+        };
+        let t2 = Instant::now();
+        let target = frame.texture.create_view(&Default::default());
+        let show = self.drive.as_ref().and_then(|d| d.show.as_ref());
+        let aspect = f64::from(screen.config.width) / f64::from(screen.config.height.max(1));
+        match (show, screen.role.view(middle, aspect, panorama)) {
+            (Some(show), Some(view)) => {
+                let cars = show.loaded.car_instances(&view);
+                let frame = Frame {
+                    pose: show.loaded.pose(),
+                    view,
+                    fade: show.fade,
+                    cars: &cars,
+                    dashboard: show.loaded.dashboard_matrices(&view),
+                };
+                screen.renderer.render(gpu, &show.scene, &frame, &target);
+            }
+            _ => screen.renderer.clear(gpu, &target),
+        }
+        let t3 = Instant::now();
+        screen.window.pre_present_notify();
+        gpu.queue.present(frame);
+        if self.options.fps == 0 {
+            screen.window.request_redraw();
+        }
+        let t4 = Instant::now();
+        for (slot, (a, b)) in self
+            .timing
+            .iter_mut()
+            .zip([(t0, t1), (t1, t2), (t2, t3), (t3, t4)])
+        {
+            *slot += b.duration_since(a).as_secs_f64();
+        }
+
+        self.frames += 1;
+        if self.frames.is_multiple_of(600) {
+            let now = self.started.elapsed();
+            let fps = self.frames as f64 / self.screens.len().max(1) as f64 / now.as_secs_f64();
+            let level = self.drive.as_ref().map_or("-", |d| d.schedule.level());
+            let per = |t: f64| format!("{:.2}", t * 1000.0 / 600.0);
+            tracing::debug!(
+                frames = self.frames,
+                fps = format_args!("{fps:.1}"),
+                level,
+                sim_ms = per(self.timing[0]),
+                acquire_ms = per(self.timing[1]),
+                render_ms = per(self.timing[2]),
+                present_ms = per(self.timing[3]),
+                "running"
+            );
+            self.timing = [0.0; 4];
+        }
+        if let Some(after) = self.options.snapshot_after
+            && !self.snapshots_taken
+            && self.started.elapsed() >= after
+        {
+            self.snapshots_taken = true;
+            self.snapshot();
+        }
+    }
+
+    /// Save what every window currently shows to `drivey-<n>.png`.
+    fn snapshot(&self) {
+        let Some(gpu) = &self.gpu else { return };
+        let Some(show) = self.drive.as_ref().and_then(|d| d.show.as_ref()) else {
+            return;
+        };
+        let panorama = self.screens.len() > 1;
+        for (i, screen) in self.screens.iter().enumerate() {
+            let (w, h) = (screen.config.width, screen.config.height);
+            let aspect = f64::from(w) / f64::from(h.max(1));
+            let Some(view) = screen.role.view(self.options.mount, aspect, panorama) else {
+                continue;
+            };
+            let path = format!("drivey-{}.png", i + 1);
+            let mut renderer = Renderer::new(gpu, DUMP_FORMAT, w, h);
+            let cars = show.loaded.car_instances(&view);
+            let frame = Frame {
+                pose: show.loaded.pose(),
+                view,
+                fade: show.fade,
+                cars: &cars,
+                dashboard: show.loaded.dashboard_matrices(&view),
+            };
+            let result = render_to_rgba(gpu, &mut renderer, &show.scene, &frame)
+                .and_then(|rgba| drivey_gpu::write_png(std::path::Path::new(&path), &rgba, w, h));
+            match result {
+                Ok(()) => {
+                    tracing::info!(path, ?view, level = %show.loaded.level.name, "saved snapshot")
+                }
+                Err(e) => tracing::error!(
+                    path,
+                    error = format_args!("{e:#}"),
+                    "could not save snapshot"
+                ),
+            }
+        }
+    }
+
+    fn skip_level(&mut self) {
+        let now = self.started.elapsed();
+        if let Some(drive) = self.drive.as_mut() {
+            drive.schedule.skip(now);
+        }
+    }
+}
+
+impl App {}
+
+/// A frame is due (sent by the pacing thread).
+#[derive(Debug, Clone, Copy)]
+struct Tick;
+
+impl ApplicationHandler<Tick> for App {
+    /// With a frame rate set, a thread ticks at that rate and every
+    /// screen is drawn on each tick (the present's own vsync wait counts
+    /// against the period).  winit's timed wake-ups were far too coarse
+    /// on macOS (9 frames a second asked for 30), and skipping vsync
+    /// redraws spins, so the thread it is, as in NoSignal.
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, _tick: Tick) {
+        for i in 0..self.screens.len() {
+            self.redraw(event_loop, i);
+        }
+    }
+
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if !self.screens.is_empty() {
+            return;
+        }
+        if let Err(e) = self.create_windows(event_loop) {
+            self.error = Some(e);
+            event_loop.exit();
+            return;
+        }
+        // The grace period and the clock start once the windows exist;
+        // creating them and opening the GPU can take most of a second.
+        self.started = Instant::now();
+        if !self.exits_on_input() {
+            tracing::info!(
+                windows = self.screens.len(),
+                "windows open; Space or n changes level (when random), s saves a snapshot, Esc quits"
+            );
+        }
+    }
+
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        let Some(i) = self.index_of(id) else { return };
+        match event {
+            WindowEvent::RedrawRequested => self.redraw(event_loop, i),
+            WindowEvent::Resized(size) => {
+                if let Some(gpu) = &self.gpu
+                    && size.width > 0
+                    && size.height > 0
+                {
+                    let screen = &mut self.screens[i];
+                    screen.config.width = size.width;
+                    screen.config.height = size.height;
+                    screen.surface.configure(&gpu.device, &screen.config);
+                    screen.renderer.resize(gpu, size.width, size.height);
+                    screen.window.request_redraw();
+                }
+            }
+            WindowEvent::CloseRequested | WindowEvent::Destroyed => event_loop.exit(),
+            WindowEvent::Occluded(hidden) if !self.exits_on_input() => {
+                tracing::info!(window = i + 1, hidden, "window occlusion changed");
+            }
+            WindowEvent::Focused(focused) if !self.exits_on_input() => {
+                tracing::info!(window = i + 1, focused, "window focus changed");
+            }
+            WindowEvent::KeyboardInput {
+                event:
+                    KeyEvent {
+                        logical_key,
+                        state: ElementState::Pressed,
+                        ..
+                    },
+                is_synthetic,
+                ..
+            } => {
+                if self.exits_on_input() {
+                    // Windows reports keys already down when the window gains
+                    // focus (the Enter that pressed the host's Preview button);
+                    // those, and anything in the first moments, do not count.
+                    if is_synthetic || self.started.elapsed() < INPUT_GRACE {
+                        tracing::debug!(is_synthetic, ?logical_key, "ignoring early key");
+                        return;
+                    }
+                    tracing::info!(?logical_key, "key pressed, exiting");
+                    event_loop.exit();
+                    return;
+                }
+                match logical_key {
+                    Key::Named(NamedKey::Escape) => event_loop.exit(),
+                    Key::Character(c) if c == "q" => event_loop.exit(),
+                    Key::Character(c) if c == "s" => self.snapshot(),
+                    Key::Character(c) if c == "n" => self.skip_level(),
+                    Key::Named(NamedKey::Space | NamedKey::ArrowRight | NamedKey::Enter) => {
+                        self.skip_level();
+                    }
+                    _ => {}
+                }
+            }
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                ..
+            }
+            | WindowEvent::MouseWheel { .. }
+            | WindowEvent::Touch(_) => {
+                if self.exits_on_input() && self.started.elapsed() >= INPUT_GRACE {
+                    tracing::info!("mouse or touch input, exiting");
+                    event_loop.exit();
+                }
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                if !self.exits_on_input() {
+                    return;
+                }
+                // The first events after the windows appear are synthetic;
+                // only a real movement of a few pixels counts.
+                let pos = (position.x, position.y);
+                if self.started.elapsed() < INPUT_GRACE {
+                    self.cursor_origin = Some(pos);
+                    return;
+                }
+                match self.cursor_origin {
+                    None => self.cursor_origin = Some(pos),
+                    Some(origin) => {
+                        if moved_far(origin, pos) {
+                            tracing::info!("mouse moved, exiting");
+                            event_loop.exit();
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Open the windows and run until the mode's exit condition.
+pub fn run(options: Options, loader: Loader) -> Result<()> {
+    priority::lower_process_priority();
+    priority::lower_thread_priority();
+    let event_loop = EventLoop::<Tick>::with_user_event()
+        .build()
+        .context("creating the event loop")?;
+    event_loop.set_control_flow(ControlFlow::Wait);
+    if options.fps > 0 {
+        // The pacing thread; it ends when the loop is gone and the send
+        // fails.
+        let proxy = event_loop.create_proxy();
+        let period = Duration::from_secs_f64(1.0 / f64::from(options.fps));
+        std::thread::Builder::new()
+            .name("drivey-pace".into())
+            .spawn(move || {
+                let mut next = Instant::now();
+                loop {
+                    next += period;
+                    let now = Instant::now();
+                    if next > now {
+                        std::thread::sleep(next - now);
+                    } else {
+                        // Behind: keep the rhythm from now rather than catch up.
+                        next = now;
+                    }
+                    if proxy.send_event(Tick).is_err() {
+                        break;
+                    }
+                }
+            })
+            .context("starting the pacing thread")?;
+    }
+    let instance =
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+    let mut app = App {
+        options,
+        loader,
+        instance,
+        gpu: None,
+        screens: Vec::new(),
+        drive: None,
+        started: Instant::now(),
+        frames: 0,
+        timing: [0.0; 4],
+        cursor_origin: None,
+        global_origin: None,
+        snapshots_taken: false,
+        error: None,
+    };
+    event_loop.run_app(&mut app).context("event loop")?;
+    match app.error {
+        Some(e) => Err(e),
+        None => Ok(()),
+    }
+}

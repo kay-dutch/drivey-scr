@@ -1,0 +1,357 @@
+//! Mesh data for the silhouette renderer: extruded polygons with the
+//! per-vertex shade, alpha, fade and bulge attributes of Drivey.js
+//! `geometry.js`, and the sky dome of `Drivey.js: makeSky`.
+
+use glam::DVec3;
+use lyon::math::point;
+use lyon::path::Path;
+use lyon::tessellation::{
+    BuffersBuilder, FillOptions, FillRule, FillTessellator, FillVertex, FillVertexConstructor,
+    VertexBuffers,
+};
+
+use crate::math::lerp;
+use crate::paths::Polygon;
+
+/// One vertex as the GPU sees it.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct Vertex {
+    /// World position, z up.
+    pub pos: [f32; 3],
+    /// Shade 0..1 through the duotone ramp.
+    pub shade: f32,
+    /// Opacity.
+    pub alpha: f32,
+    /// Darkening per unit of screen depth over screen height.
+    pub fade: f32,
+    /// −1 for bottom vertices, +1 for top, 0 for none: the shader nudges
+    /// them apart by about a pixel to hide cracks between caps and walls.
+    pub bulge: f32,
+}
+
+/// A triangle list.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct MeshData {
+    /// Three vertices per triangle.
+    pub vertices: Vec<Vertex>,
+}
+
+impl MeshData {
+    /// Number of triangles.
+    pub fn triangle_count(&self) -> usize {
+        self.vertices.len() / 3
+    }
+
+    /// Whether there is nothing to draw.
+    pub fn is_empty(&self) -> bool {
+        self.vertices.is_empty()
+    }
+
+    /// Append another mesh.
+    pub fn append(&mut self, other: MeshData) {
+        self.vertices.extend(other.vertices);
+    }
+
+    /// Scale by `scale` then move up by `z`.
+    pub fn transform(&mut self, scale: DVec3, z: f64) {
+        for v in &mut self.vertices {
+            v.pos = [
+                (f64::from(v.pos[0]) * scale.x) as f32,
+                (f64::from(v.pos[1]) * scale.y) as f32,
+                (f64::from(v.pos[2]) * scale.z + z) as f32,
+            ];
+        }
+    }
+
+    /// Radius of the bounding sphere around the bounding box centre
+    /// (three.js `computeBoundingSphere`).
+    pub fn bounding_radius(&self) -> f64 {
+        if self.vertices.is_empty() {
+            return 0.0;
+        }
+        let mut min = DVec3::INFINITY;
+        let mut max = DVec3::NEG_INFINITY;
+        for v in &self.vertices {
+            let p = DVec3::new(
+                f64::from(v.pos[0]),
+                f64::from(v.pos[1]),
+                f64::from(v.pos[2]),
+            );
+            min = min.min(p);
+            max = max.max(p);
+        }
+        let center = (min + max) * 0.5;
+        self.vertices
+            .iter()
+            .map(|v| {
+                DVec3::new(
+                    f64::from(v.pos[0]),
+                    f64::from(v.pos[1]),
+                    f64::from(v.pos[2]),
+                )
+                .distance(center)
+            })
+            .fold(0.0, f64::max)
+    }
+}
+
+/// Shade, alpha and fade shared by every vertex of an extrusion.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Shading {
+    /// Shade 0..1.
+    pub shade: f64,
+    /// Opacity.
+    pub alpha: f64,
+    /// Distance fade.
+    pub fade: f64,
+}
+
+/// Position plus the base height, interpolated by lyon where it has to
+/// split edges.
+struct Positions;
+
+impl FillVertexConstructor<[f32; 3]> for Positions {
+    fn new_vertex(&mut self, mut vertex: FillVertex) -> [f32; 3] {
+        let p = vertex.position();
+        let z = vertex
+            .interpolated_attributes()
+            .first()
+            .copied()
+            .unwrap_or(0.0);
+        [p.x, p.y, z]
+    }
+}
+
+/// Drop consecutive duplicates (and a last point equal to the first) that
+/// closed offset loops produce.
+fn cleaned(polygon: &Polygon) -> Vec<DVec3> {
+    let mut out: Vec<DVec3> = Vec::with_capacity(polygon.len());
+    for &p in polygon {
+        if out
+            .last()
+            .is_none_or(|q| q.truncate().distance_squared(p.truncate()) > 1e-12)
+        {
+            out.push(p);
+        }
+    }
+    while out.len() > 1
+        && out[0]
+            .truncate()
+            .distance_squared(out[out.len() - 1].truncate())
+            <= 1e-12
+    {
+        out.pop();
+    }
+    out
+}
+
+/// Triangulate a group of polygons together with the non-zero rule, so a
+/// ring given as two loops of opposite winding comes out as a ring.
+fn tessellate(group: &[Polygon]) -> Vec<[f32; 3]> {
+    let mut builder = Path::builder_with_attributes(1);
+    let mut any = false;
+    for polygon in group {
+        let pts = cleaned(polygon);
+        if pts.len() < 3 {
+            continue;
+        }
+        any = true;
+        builder.begin(point(pts[0].x as f32, pts[0].y as f32), &[pts[0].z as f32]);
+        for p in &pts[1..] {
+            builder.line_to(point(p.x as f32, p.y as f32), &[p.z as f32]);
+        }
+        builder.end(true);
+    }
+    if !any {
+        return Vec::new();
+    }
+    let path = builder.build();
+    let mut buffers: VertexBuffers<[f32; 3], u32> = VertexBuffers::new();
+    let options = FillOptions::tolerance(0.01).with_fill_rule(FillRule::NonZero);
+    let mut tessellator = FillTessellator::new();
+    if let Err(e) = tessellator.tessellate_path(
+        &path,
+        &options,
+        &mut BuffersBuilder::new(&mut buffers, Positions),
+    ) {
+        tracing::warn!(error = %e, polygons = group.len(), "tessellation failed, group skipped");
+        return Vec::new();
+    }
+    buffers
+        .indices
+        .iter()
+        .map(|&i| buffers.vertices[i as usize])
+        .collect()
+}
+
+/// Extrude polygon groups from each point's base height up by `depth`
+/// (at least 1e-7, as Drivey.js): a top cap, a bottom cap and a wall quad
+/// per edge.
+pub fn extrude(groups: &[Vec<Polygon>], height: f64, shading: Shading) -> MeshData {
+    let depth = height.abs().max(1e-7);
+    let vertex = |x: f32, y: f32, z: f64, bulge: f32| Vertex {
+        pos: [x, y, z as f32],
+        shade: shading.shade as f32,
+        alpha: shading.alpha as f32,
+        fade: shading.fade as f32,
+        bulge,
+    };
+    let mut vertices = Vec::new();
+    for group in groups {
+        let cap = tessellate(group);
+        vertices.extend(
+            cap.iter()
+                .map(|p| vertex(p[0], p[1], f64::from(p[2]) + depth, 1.0)),
+        );
+        vertices.extend(
+            cap.iter()
+                .map(|p| vertex(p[0], p[1], f64::from(p[2]), -1.0)),
+        );
+        for polygon in group {
+            let pts = cleaned(polygon);
+            if pts.len() < 2 {
+                continue;
+            }
+            for (i, a) in pts.iter().enumerate() {
+                let b = pts[(i + 1) % pts.len()];
+                let (ax, ay, bx, by) = (a.x as f32, a.y as f32, b.x as f32, b.y as f32);
+                vertices.extend([
+                    vertex(ax, ay, a.z, -1.0),
+                    vertex(bx, by, b.z, -1.0),
+                    vertex(bx, by, b.z + depth, 1.0),
+                    vertex(ax, ay, a.z, -1.0),
+                    vertex(bx, by, b.z + depth, 1.0),
+                    vertex(ax, ay, a.z + depth, 1.0),
+                ]);
+            }
+        }
+    }
+    MeshData { vertices }
+}
+
+/// Radius of the sky dome (three.js: unit cylinder scaled by 100 000).
+pub const SKY_RADIUS: f64 = 100_000.0;
+
+/// The sky: half a cylinder lying across the car's heading, arching
+/// overhead, shaded from `sky_low` at the horizon to `sky_high` at the
+/// zenith.  In car space: the car heads along +y, the dome's axis is x.
+pub fn sky_dome(sky_low: f64, sky_high: f64) -> MeshData {
+    const SEGMENTS: usize = 100;
+    const HALF_LENGTH: f64 = 50.0 * SKY_RADIUS;
+    let ring = |i: usize| {
+        let theta = i as f64 / SEGMENTS as f64 * std::f64::consts::PI;
+        let shade = lerp(sky_low, sky_high, theta.sin()) as f32;
+        let y = (-theta.cos() * SKY_RADIUS) as f32;
+        let z = (theta.sin() * SKY_RADIUS) as f32;
+        let at = |x: f64| Vertex {
+            pos: [x as f32, y, z],
+            shade,
+            alpha: 1.0,
+            fade: 0.0,
+            bulge: 0.0,
+        };
+        (at(-HALF_LENGTH), at(HALF_LENGTH))
+    };
+    let mut vertices = Vec::with_capacity(SEGMENTS * 6);
+    for i in 0..SEGMENTS {
+        let (a0, a1) = ring(i);
+        let (b0, b1) = ring(i + 1);
+        vertices.extend([a0, a1, b1, a0, b1, b0]);
+    }
+    MeshData { vertices }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::paths::{circle, square};
+    use glam::DVec2;
+
+    const GREY: Shading = Shading {
+        shade: 0.5,
+        alpha: 1.0,
+        fade: 0.0,
+    };
+
+    #[test]
+    fn a_square_extrudes_to_a_box() {
+        let mesh = extrude(&[vec![square(DVec2::ZERO, 2.0)]], 3.0, GREY);
+        // 2 triangles per cap, 2 per wall × 4 walls.
+        assert_eq!(mesh.triangle_count(), 2 + 2 + 8);
+        let zs: Vec<f32> = mesh.vertices.iter().map(|v| v.pos[2]).collect();
+        assert!(zs.iter().all(|&z| z == 0.0 || z == 3.0));
+        for v in &mesh.vertices {
+            assert_eq!(v.bulge, if v.pos[2] > 0.0 { 1.0 } else { -1.0 });
+            assert_eq!(v.shade, 0.5);
+        }
+        assert!((mesh.bounding_radius() - (1.0f64 + 1.0 + 2.25).sqrt()).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_ring_of_two_loops_has_a_hole() {
+        // Opposite windings, as the solid-line modeller produces them.
+        let outer = circle(DVec2::ZERO, 10.0, true);
+        let inner = circle(DVec2::ZERO, 8.0, false);
+        let ring = extrude(&[vec![outer, inner]], 0.0, GREY);
+        let top: Vec<&Vertex> = ring.vertices.iter().filter(|v| v.bulge > 0.0).collect();
+        // No cap triangle vertex lies strictly inside the hole.
+        for v in &top {
+            let r = (f64::from(v.pos[0]).powi(2) + f64::from(v.pos[1]).powi(2)).sqrt();
+            assert!(r > 7.9, "{r}");
+        }
+        // Cap area ≈ π(10² − 8²) = 113.
+        let area: f64 = ring
+            .vertices
+            .chunks(3)
+            .filter(|t| t[0].bulge > 0.0 && t[0].pos[2] > 0.0)
+            .map(|t| {
+                let (a, b, c) = (t[0].pos, t[1].pos, t[2].pos);
+                0.5 * f64::from((b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1])).abs()
+            })
+            .sum();
+        assert!((area - 113.1).abs() < 3.0, "{area}");
+    }
+
+    #[test]
+    fn base_heights_lift_caps_and_walls() {
+        let mut sq = square(DVec2::ZERO, 2.0);
+        for (i, p) in sq.iter_mut().enumerate() {
+            p.z = i as f64;
+        }
+        let mesh = extrude(&[vec![sq]], 1.0, GREY);
+        let zs: Vec<f32> = mesh.vertices.iter().map(|v| v.pos[2]).collect();
+        assert!(zs.iter().cloned().fold(f32::MIN, f32::max) == 4.0);
+        assert!(zs.iter().cloned().fold(f32::MAX, f32::min) == 0.0);
+        // Top cap corners sit one above the base.
+        let top = mesh
+            .vertices
+            .iter()
+            .filter(|v| v.bulge > 0.0 && v.pos[0] == 1.0 && v.pos[1] == 1.0)
+            .map(|v| v.pos[2])
+            .next()
+            .unwrap();
+        assert_eq!(top, 3.0);
+    }
+
+    #[test]
+    fn flat_shapes_still_get_both_caps_and_walls() {
+        let mesh = extrude(&[vec![square(DVec2::ZERO, 1.0)]], 0.0, GREY);
+        assert_eq!(mesh.triangle_count(), 12);
+        assert!(mesh.vertices.iter().any(|v| v.bulge < 0.0));
+        assert!(mesh.vertices.iter().any(|v| v.bulge > 0.0));
+    }
+
+    #[test]
+    fn sky_dome_gradient() {
+        let sky = sky_dome(0.7, -0.15);
+        assert_eq!(sky.triangle_count(), 200);
+        let horizon = sky.vertices.iter().filter(|v| v.pos[2].abs() < 1.0).count();
+        assert!(horizon > 0);
+        for v in &sky.vertices {
+            let elevation = f64::from(v.pos[2]) / SKY_RADIUS;
+            assert!((f64::from(v.shade) - lerp(0.7, -0.15, elevation)).abs() < 1e-3);
+            assert!(v.pos[1].abs() <= SKY_RADIUS as f32 * 1.001);
+        }
+    }
+}

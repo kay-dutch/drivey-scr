@@ -1,0 +1,52 @@
+[workspace]
+resolver = "3"
+members = ["crates/drivey-core", "crates/drivey-gpu", "crates/drivey-scr", "crates/drivey-saver"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/kay-dutch/drivey-scr"
+
+[workspace.dependencies]
+# Versions checked on 2026-12-01; each crate manifest pulls in only what
+# it uses (cargo warns about declared-but-unused crates).
+glam = "0.34"
+lyon = "1.0"
+fastrand = "2"
+roxmltree = "0.20"
+thiserror = "2"
+anyhow = "1"
+clap = { version = "4.5", features = ["derive"] }
+wgpu = "30"
+winit = "0.30"
+pollster = "1"
+bytemuck = { version = "1", features = ["derive"] }
+raw-window-handle = "0.6"
+image = { version = "0.25", default-features = false, features = ["png"] }
+serde = { version = "1", features = ["derive"] }
+toml = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "env-filter", "std"] }
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
+missing_debug_implementations = "warn"
+missing_docs = "warn"
+
+[workspace.lints.clippy]
+dbg_macro = "warn"
+todo = "warn"
+unimplemented = "warn"
+undocumented_unsafe_blocks = "warn"
+print_stdout = "warn"
+
+[profile.release]
+debug = 1
+
+[profile.dist]
+inherits = "release"
+lto = "fat"
+codegen-units = 1
+strip = true
+debug = 0

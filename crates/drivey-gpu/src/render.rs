@@ -1,0 +1,767 @@
+//! The wgpu renderer: one pipeline (two variants, opaque and blended), the
+//! WGSL port of the Drivey silhouette shader, 4× MSAA, a reverse-z float
+//! depth buffer.  Draws a [`Scene`] from a camera [`Pose`] into any colour
+//! target: a window's surface or an offscreen texture for `--dump`.
+
+use anyhow::{Context, Result, anyhow};
+use drivey_core::camera::{self, Pose, View};
+use drivey_core::cargen::CarModel;
+use drivey_core::dashboard::{DashboardModel, PARTS};
+use drivey_core::mesh::sky_dome;
+use drivey_core::{Level, MeshData, Models, Vertex};
+use glam::DMat4;
+use wgpu::util::DeviceExt;
+
+/// MSAA sample count.
+pub const SAMPLES: u32 = 4;
+/// Depth format: 32-bit float, for the 0.05 m … 100 km range.
+pub const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+/// Dither amplitude in shade units (Drivey.js `ditherMagnitude`).
+const DITHER_MAGNITUDE: f32 = 0.02;
+
+/// The GPU: adapter, device, queue.  (Surfaces keep their instance alive
+/// on their own.)
+#[derive(Debug)]
+pub struct Gpu {
+    /// The chosen adapter.
+    pub adapter: wgpu::Adapter,
+    /// The device.
+    pub device: wgpu::Device,
+    /// Its queue.
+    pub queue: wgpu::Queue,
+}
+
+impl Gpu {
+    /// Pick an adapter (compatible with `surface` when given) and open a
+    /// device.
+    pub fn new(instance: &wgpu::Instance, surface: Option<&wgpu::Surface<'_>>) -> Result<Gpu> {
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::LowPower,
+            compatible_surface: surface,
+            ..Default::default()
+        }))
+        .context("no graphics adapter")?;
+        let info = adapter.get_info();
+        tracing::info!(name = %info.name, backend = ?info.backend, kind = ?info.device_type, "adapter");
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            label: Some("drivey"),
+            ..Default::default()
+        }))
+        .context("opening the graphics device")?;
+        Ok(Gpu {
+            adapter,
+            device,
+            queue,
+        })
+    }
+
+    /// A headless GPU for dumps.
+    pub fn headless() -> Result<Gpu> {
+        let instance =
+            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+        Gpu::new(&instance, None)
+    }
+}
+
+/// Uniforms as the shader sees them (see `shader.wgsl`).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct Uniforms {
+    model_view: [[f32; 4]; 4],
+    projection: [[f32; 4]; 4],
+    gl_projection: [[f32; 4]; 4],
+    /// xy = resolution in pixels.
+    resolution: [f32; 4],
+    /// x = scramble, y = dither magnitude, z = fade to the background.
+    params: [f32; 4],
+    full_tint: [f32; 4],
+    dark_tint: [f32; 4],
+    light_tint: [f32; 4],
+    background: [f32; 4],
+}
+
+/// A vertex as uploaded: the position, then shade, alpha and bulge as
+/// bytes (the shader reads them as 0..1, bulge mapped back to −1..1),
+/// then the fade.  20 bytes instead of 28: the Star Gate streams 11
+/// million of them a frame.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct GpuVertex {
+    pos: [f32; 3],
+    packed: [u8; 4],
+    fade: f32,
+}
+
+impl GpuVertex {
+    fn pack(v: &Vertex) -> GpuVertex {
+        let byte = |x: f32| (x.clamp(0.0, 1.0) * 255.0).round() as u8;
+        GpuVertex {
+            pos: v.pos,
+            packed: [byte(v.shade), byte(v.alpha), byte((v.bulge + 1.0) / 2.0), 0],
+            fade: v.fade,
+        }
+    }
+}
+
+/// Vertices per buffer, a multiple of three so no triangle straddles
+/// two: 3 M of them are 63 MB, well under the 256 MB a buffer may be,
+/// and a big level is split over several.
+const CHUNK_VERTICES: usize = 3 << 20;
+
+/// A mesh on the GPU, in one or more vertex buffers.
+#[derive(Debug)]
+pub struct GpuMesh {
+    chunks: Vec<(wgpu::Buffer, u32)>,
+}
+
+impl GpuMesh {
+    fn upload(device: &wgpu::Device, label: &str, mesh: &MeshData) -> Option<GpuMesh> {
+        if mesh.is_empty() {
+            return None;
+        }
+        let chunks = mesh
+            .vertices
+            .chunks(CHUNK_VERTICES)
+            .map(|chunk| {
+                let packed: Vec<GpuVertex> = chunk.iter().map(GpuVertex::pack).collect();
+                let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some(label),
+                    contents: bytemuck::cast_slice(&packed),
+                    usage: wgpu::BufferUsages::VERTEX,
+                });
+                (buffer, chunk.len() as u32)
+            })
+            .collect();
+        Some(GpuMesh { chunks })
+    }
+
+    fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
+        for (buffer, count) in &self.chunks {
+            pass.set_vertex_buffer(0, buffer.slice(..));
+            pass.draw(0..*count, 0..1);
+        }
+    }
+}
+
+/// The duotone palette of a level.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Tints {
+    /// Shade 0.
+    pub dark: [f32; 3],
+    /// Shade 0.5: the level's `tint`.
+    pub full: [f32; 3],
+    /// Shade 1.
+    pub light: [f32; 3],
+}
+
+impl Tints {
+    /// Drivey.js `blendColors`: a shade through the ramp.
+    pub fn blend(&self, shade: f64) -> [f32; 3] {
+        let mix = |a: [f32; 3], b: [f32; 3], t: f32| {
+            [
+                a[0] + (b[0] - a[0]) * t,
+                a[1] + (b[1] - a[1]) * t,
+                a[2] + (b[2] - a[2]) * t,
+            ]
+        };
+        let shade = shade as f32;
+        if shade < 0.5 {
+            mix(self.dark, self.full, shade * 2.0)
+        } else {
+            mix(self.full, self.light, shade * 2.0 - 1.0)
+        }
+    }
+}
+
+/// A car ready to draw.
+#[derive(Debug)]
+pub struct CarGpu {
+    opaque: Option<GpuMesh>,
+    windows: Option<GpuMesh>,
+}
+
+/// A car to draw this frame: which model, where.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CarInstance {
+    /// Index into the scene's car models.
+    pub model: usize,
+    /// Position and heading.
+    pub pose: Pose,
+}
+
+/// Everything that changes from frame to frame.
+#[derive(Debug, Clone, Copy)]
+pub struct Frame<'a> {
+    /// Where the camera's car is.
+    pub pose: Pose,
+    /// The camera.
+    pub view: View,
+    /// 0..1 blend toward the background (level changes).
+    pub fade: f32,
+    /// The cars in view (the own car too, when the camera is outside it).
+    pub cars: &'a [CarInstance],
+    /// The dashboard's part matrices in camera space, when it is shown.
+    pub dashboard: Option<[DMat4; PARTS]>,
+}
+
+/// The car's model matrix: at its position, heading `angle` (the model
+/// heads along +y), on the road's height and climb.
+pub fn car_model(pose: &Pose) -> DMat4 {
+    camera::car_model(pose)
+}
+
+/// A level ready to draw.
+#[derive(Debug)]
+pub struct Scene {
+    opaque: Option<GpuMesh>,
+    transparent: Option<GpuMesh>,
+    clouds: Option<GpuMesh>,
+    sky: Option<GpuMesh>,
+    cars: Vec<CarGpu>,
+    dashboard: Vec<Option<GpuMesh>>,
+    /// The palette.
+    pub tints: Tints,
+    /// Clear colour: the ground shade through the palette.
+    pub background: [f32; 3],
+}
+
+impl Scene {
+    /// Upload a modelled level and its cars.
+    pub fn new(gpu: &Gpu, level: &Level, models: &Models, cars: &[CarModel]) -> Scene {
+        let tints = Tints {
+            dark: [0.0; 3],
+            full: [
+                level.tint[0] as f32,
+                level.tint[1] as f32,
+                level.tint[2] as f32,
+            ],
+            light: [1.0; 3],
+        };
+        let device = &gpu.device;
+        Scene {
+            opaque: GpuMesh::upload(device, "opaque", &models.opaque),
+            transparent: GpuMesh::upload(device, "transparent", &models.transparent),
+            clouds: GpuMesh::upload(device, "clouds", &models.clouds),
+            sky: GpuMesh::upload(device, "sky", &sky_dome(level.sky_low, level.sky_high)),
+            cars: cars
+                .iter()
+                .map(|c| CarGpu {
+                    opaque: GpuMesh::upload(device, "car", &c.opaque),
+                    windows: GpuMesh::upload(device, "car windows", &c.windows),
+                })
+                .collect(),
+            dashboard: DashboardModel::new()
+                .parts
+                .iter()
+                .map(|m| GpuMesh::upload(device, "dashboard", m))
+                .collect(),
+            background: tints.blend(level.ground),
+            tints,
+        }
+    }
+}
+
+/// Every drawable's [`Uniforms`] for one frame live in a single buffer,
+/// written once, and are picked by dynamic offset: one write and one
+/// bind group per frame instead of one of each per car.
+#[derive(Debug)]
+struct UniformBlock {
+    buffer: wgpu::Buffer,
+    bind_group: wgpu::BindGroup,
+    /// How many [`Uniforms`] fit.
+    capacity: usize,
+    /// Staging for the frame's uniforms, with each padded to [`STRIDE`].
+    staging: Vec<u8>,
+}
+
+/// Distance between consecutive [`Uniforms`] in the block: the struct's
+/// size rounded up to the 256 bytes every backend accepts as an offset
+/// alignment.
+const STRIDE: usize = std::mem::size_of::<Uniforms>().div_ceil(256) * 256;
+
+impl UniformBlock {
+    fn new(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, capacity: usize) -> UniformBlock {
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("uniforms"),
+            size: (STRIDE * capacity) as wgpu::BufferAddress,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("uniforms"),
+            layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                    buffer: &buffer,
+                    offset: 0,
+                    size: wgpu::BufferSize::new(std::mem::size_of::<Uniforms>() as u64),
+                }),
+            }],
+        });
+        UniformBlock {
+            buffer,
+            bind_group,
+            capacity,
+            staging: Vec::new(),
+        }
+    }
+
+    /// Append one drawable's uniforms; returns its dynamic offset.
+    fn push(&mut self, uniforms: &Uniforms) -> u32 {
+        let offset = self.staging.len();
+        self.staging.extend_from_slice(bytemuck::bytes_of(uniforms));
+        self.staging.resize(offset + STRIDE, 0);
+        offset as u32
+    }
+
+    /// Upload the frame's uniforms, growing the buffer when they do not fit.
+    fn upload(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        layout: &wgpu::BindGroupLayout,
+    ) {
+        let used = self.staging.len() / STRIDE;
+        if used > self.capacity {
+            let staging = std::mem::take(&mut self.staging);
+            *self = UniformBlock::new(device, layout, used.next_power_of_two());
+            self.staging = staging;
+        }
+        queue.write_buffer(&self.buffer, 0, &self.staging);
+    }
+}
+
+/// Pipelines and size-dependent attachments.
+#[derive(Debug)]
+pub struct Renderer {
+    format: wgpu::TextureFormat,
+    opaque_pipeline: wgpu::RenderPipeline,
+    blend_pipeline: wgpu::RenderPipeline,
+    uniforms: UniformBlock,
+    bind_layout: wgpu::BindGroupLayout,
+    width: u32,
+    height: u32,
+    msaa_view: wgpu::TextureView,
+    depth_view: wgpu::TextureView,
+}
+
+impl Renderer {
+    /// Pipelines for `format` targets of `width × height`.
+    pub fn new(gpu: &Gpu, format: wgpu::TextureFormat, width: u32, height: u32) -> Renderer {
+        let device = &gpu.device;
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("silhouette"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("shader.wgsl").into()),
+        });
+        let bind_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("uniforms"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: true,
+                    min_binding_size: wgpu::BufferSize::new(std::mem::size_of::<Uniforms>() as u64),
+                },
+                count: None,
+            }],
+        });
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("silhouette"),
+            bind_group_layouts: &[Some(&bind_layout)],
+            immediate_size: 0,
+        });
+        let vertex_layout = wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<GpuVertex>() as wgpu::BufferAddress,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &wgpu::vertex_attr_array![
+                0 => Float32x3,
+                1 => Unorm8x4,
+                2 => Float32,
+            ],
+        };
+        let pipeline = |label: &str, blend: Option<wgpu::BlendState>| {
+            // Translucent geometry is not sorted; without depth writes
+            // every layer still blends in, which is what the Star Gate's
+            // cloud sheets want.
+            let depth_write = blend.is_none();
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_main"),
+                    compilation_options: Default::default(),
+                    buffers: &[Some(vertex_layout.clone())],
+                },
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    cull_mode: None,
+                    ..Default::default()
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH_FORMAT,
+                    depth_write_enabled: Some(depth_write),
+                    depth_compare: Some(wgpu::CompareFunction::Greater),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: wgpu::MultisampleState {
+                    count: SAMPLES,
+                    ..Default::default()
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some("fs_main"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format,
+                        blend,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let opaque_pipeline = pipeline("opaque", None);
+        let blend_pipeline = pipeline("blend", Some(wgpu::BlendState::ALPHA_BLENDING));
+        let (msaa_view, depth_view) = attachments(device, format, width, height);
+        Renderer {
+            format,
+            opaque_pipeline,
+            blend_pipeline,
+            // World, sky, the default number of cars and the dashboard parts.
+            uniforms: UniformBlock::new(device, &bind_layout, 2 + 8 + PARTS),
+            bind_layout,
+            width,
+            height,
+            msaa_view,
+            depth_view,
+        }
+    }
+
+    /// Rebuild the attachments for a new size.
+    pub fn resize(&mut self, gpu: &Gpu, width: u32, height: u32) {
+        if (width, height) == (self.width, self.height) || width == 0 || height == 0 {
+            return;
+        }
+        self.width = width;
+        self.height = height;
+        (self.msaa_view, self.depth_view) = attachments(&gpu.device, self.format, width, height);
+    }
+
+    fn uniforms(&self, model_view: DMat4, scene: &Scene, fade: f32) -> Uniforms {
+        let aspect = f64::from(self.width) / f64::from(self.height);
+        let v4 = |c: [f32; 3]| [c[0], c[1], c[2], 1.0];
+        Uniforms {
+            model_view: model_view.as_mat4().to_cols_array_2d(),
+            projection: camera::projection(aspect).as_mat4().to_cols_array_2d(),
+            gl_projection: camera::gl_projection(aspect).as_mat4().to_cols_array_2d(),
+            resolution: [self.width as f32, self.height as f32, 0.0, 0.0],
+            params: [0.0, DITHER_MAGNITUDE, fade.clamp(0.0, 1.0), 0.0],
+            full_tint: v4(scene.tints.full),
+            dark_tint: v4(scene.tints.dark),
+            light_tint: v4(scene.tints.light),
+            background: v4(scene.background),
+        }
+    }
+
+    /// Clear `target` to black (a monitor switched off in the settings).
+    pub fn clear(&self, gpu: &Gpu, target: &wgpu::TextureView) {
+        let mut encoder = gpu
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("clear"),
+            });
+        encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("clear"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: target,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        gpu.queue.submit([encoder.finish()]);
+    }
+
+    /// Draw `scene` for `frame` into `target`, which must have this
+    /// renderer's format and size.
+    pub fn render(
+        &mut self,
+        gpu: &Gpu,
+        scene: &Scene,
+        frame: &Frame<'_>,
+        target: &wgpu::TextureView,
+    ) {
+        let matrix = camera::view_matrix(&frame.pose, &frame.view);
+        let world = self.uniforms(matrix, scene, frame.fade);
+        let sky = self.uniforms(
+            matrix * camera::sky_model(&frame.pose, &frame.view),
+            scene,
+            frame.fade,
+        );
+        self.uniforms.staging.clear();
+        let world_at = self.uniforms.push(&world);
+        let sky_at = self.uniforms.push(&sky);
+        let car_at: Vec<u32> = frame
+            .cars
+            .iter()
+            .map(|car| {
+                let u = self.uniforms(matrix * car_model(&car.pose), scene, frame.fade);
+                self.uniforms.push(&u)
+            })
+            .collect();
+        let dash_at: Vec<u32> = frame
+            .dashboard
+            .iter()
+            .flatten()
+            .map(|m| {
+                // Camera space already: the model-view is the part matrix.
+                let u = self.uniforms(*m, scene, frame.fade);
+                self.uniforms.push(&u)
+            })
+            .collect();
+        self.uniforms
+            .upload(&gpu.device, &gpu.queue, &self.bind_layout);
+
+        let bg = scene.background;
+        let mut encoder = gpu
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("frame"),
+            });
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("silhouettes"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &self.msaa_view,
+                    depth_slice: None,
+                    resolve_target: Some(target),
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color {
+                            r: f64::from(bg[0]),
+                            g: f64::from(bg[1]),
+                            b: f64::from(bg[2]),
+                            a: 1.0,
+                        }),
+                        store: wgpu::StoreOp::Discard,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &self.depth_view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(0.0),
+                        store: wgpu::StoreOp::Discard,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_bind_group(0, &self.uniforms.bind_group, &[0]);
+            let draw = |pass: &mut wgpu::RenderPass<'_>, mesh: &Option<GpuMesh>, at: u32| {
+                if let Some(mesh) = mesh {
+                    pass.set_bind_group(0, &self.uniforms.bind_group, &[at]);
+                    mesh.draw(pass);
+                }
+            };
+            pass.set_pipeline(&self.opaque_pipeline);
+            draw(&mut pass, &scene.opaque, world_at);
+            // Drivey.js hides the sky only from the aerial and satellite
+            // mounts, which a screensaver does not use.
+            draw(&mut pass, &scene.sky, sky_at);
+            draw(&mut pass, &scene.clouds, world_at);
+            for (car, &at) in frame.cars.iter().zip(&car_at) {
+                if let Some(model) = scene.cars.get(car.model) {
+                    draw(&mut pass, &model.opaque, at);
+                }
+            }
+            pass.set_pipeline(&self.blend_pipeline);
+            draw(&mut pass, &scene.transparent, world_at);
+            for (car, &at) in frame.cars.iter().zip(&car_at) {
+                if let Some(model) = scene.cars.get(car.model) {
+                    draw(&mut pass, &model.windows, at);
+                }
+            }
+            if !dash_at.is_empty() {
+                pass.set_pipeline(&self.opaque_pipeline);
+                for (mesh, &at) in scene.dashboard.iter().zip(&dash_at) {
+                    draw(&mut pass, mesh, at);
+                }
+            }
+        }
+        gpu.queue.submit([encoder.finish()]);
+    }
+}
+
+fn attachments(
+    device: &wgpu::Device,
+    format: wgpu::TextureFormat,
+    width: u32,
+    height: u32,
+) -> (wgpu::TextureView, wgpu::TextureView) {
+    let size = wgpu::Extent3d {
+        width: width.max(1),
+        height: height.max(1),
+        depth_or_array_layers: 1,
+    };
+    let make = |label, format| {
+        device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size,
+                mip_level_count: 1,
+                sample_count: SAMPLES,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                view_formats: &[],
+            })
+            .create_view(&Default::default())
+    };
+    (make("msaa colour", format), make("depth", DEPTH_FORMAT))
+}
+
+/// Colour format for offscreen dumps.  Not sRGB-tagged: like WebGL, the
+/// shader's values go to the bytes unchanged.
+pub const DUMP_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+
+/// An offscreen colour target with a readback buffer, reused frame after
+/// frame: for `--dump` and for hosts that want pixels rather than a
+/// surface (the macOS saver draws them through AppKit).
+#[derive(Debug)]
+pub struct Offscreen {
+    texture: wgpu::Texture,
+    view: wgpu::TextureView,
+    readback: wgpu::Buffer,
+    width: u32,
+    height: u32,
+    bytes_per_row: u32,
+}
+
+impl Offscreen {
+    /// A target of `width × height` in [`DUMP_FORMAT`].
+    pub fn new(gpu: &Gpu, width: u32, height: u32) -> Offscreen {
+        let (width, height) = (width.max(1), height.max(1));
+        let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("offscreen"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: DUMP_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&Default::default());
+        let bytes_per_row = (width * 4).div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
+            * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+        let readback = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("readback"),
+            size: u64::from(bytes_per_row) * u64::from(height),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        Offscreen {
+            texture,
+            view,
+            readback,
+            width,
+            height,
+            bytes_per_row,
+        }
+    }
+
+    /// Size in pixels.
+    pub fn size(&self) -> (u32, u32) {
+        (self.width, self.height)
+    }
+
+    /// Render one frame and copy it into `rgba` as tightly packed RGBA8
+    /// rows (resized as needed).  `renderer` must match this target's
+    /// size.
+    pub fn render_into(
+        &self,
+        gpu: &Gpu,
+        renderer: &mut Renderer,
+        scene: &Scene,
+        frame: &Frame<'_>,
+        rgba: &mut Vec<u8>,
+    ) -> Result<()> {
+        renderer.render(gpu, scene, frame, &self.view);
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        encoder.copy_texture_to_buffer(
+            self.texture.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &self.readback,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(self.bytes_per_row),
+                    rows_per_image: None,
+                },
+            },
+            wgpu::Extent3d {
+                width: self.width,
+                height: self.height,
+                depth_or_array_layers: 1,
+            },
+        );
+        gpu.queue.submit([encoder.finish()]);
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.readback
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, move |r| {
+                let _ = tx.send(r);
+            });
+        gpu.device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .map_err(|e| anyhow!("waiting for the GPU: {e}"))?;
+        rx.recv()
+            .context("map callback never ran")?
+            .context("mapping the readback buffer")?;
+        {
+            let data = self
+                .readback
+                .slice(..)
+                .get_mapped_range()
+                .map_err(|e| anyhow!("reading the mapped buffer: {e}"))?;
+            let row_bytes = (self.width * 4) as usize;
+            rgba.clear();
+            rgba.reserve(row_bytes * self.height as usize);
+            for row in data.chunks(self.bytes_per_row as usize) {
+                rgba.extend_from_slice(&row[..row_bytes]);
+            }
+        }
+        self.readback.unmap();
+        Ok(())
+    }
+}
+
+/// Render one frame offscreen and return it as RGBA8 rows.
+pub fn render_to_rgba(
+    gpu: &Gpu,
+    renderer: &mut Renderer,
+    scene: &Scene,
+    frame: &Frame<'_>,
+) -> Result<Vec<u8>> {
+    let target = Offscreen::new(gpu, renderer.width, renderer.height);
+    let mut rgba = Vec::new();
+    target.render_into(gpu, renderer, scene, frame, &mut rgba)?;
+    Ok(rgba)
+}

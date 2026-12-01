@@ -1,0 +1,7 @@
+/target
+/dist
+*.png
+!reference/drivey-js/readme_assets/*.png
+!docs/*.png
+*.mp4
+.DS_Store

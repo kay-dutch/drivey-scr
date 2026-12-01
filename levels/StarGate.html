@@ -1,0 +1,46 @@
+<drivey name="The Star Gate" tint="0.5, 0.62, 0.9" ground="0" sky-low="0" sky-high="0" lane-width="0" num-lanes="1" windiness="0.5" length="6000" cruise-speed="30" traffic="false" profile="35, 7, 0, 14, 17, 2">
+  <!-- Not an original Drivey level: a wormhole in Drivey's vocabulary, after the
+       Stargate sequence (star_gate.mp4 seconds 9-24; star_gate2.mp4 for the roads).
+       The camera flies down an invisible road that winds, climbs and dives (the
+       profile attribute), between two flat "roads" of silver-blue cloud that
+       follow it, 14 m above and 14 m below: translucent ribbons narrow enough
+       (12.5 m) to stay out of the side screens, softened at the edges by fainter
+       wider layers, textured with hundreds of long thin translucent fibres running
+       along the direction of travel. The sides are open onto a starfield of tiny
+       white discs flying past. Space is a black fog: everything fades with
+       distance at the same rate (the fade attribute), and stars are placed no
+       farther out than the fog lets them show, which keeps the geometry down.
+       Tuned for a screen about 2000 pixels high (Drivey's fade scales with it). -->
+  <number id="h" value="14"></number>
+  <!-- The two ribbons, three faint layers each for a soft edge. -->
+  <shape y="{h}" shade="0.45" alpha="0.3" fade="7"><solid width="8"></solid></shape>
+  <shape y="{h}" shade="0.4" alpha="0.15" fade="7"><solid width="10.5"></solid></shape>
+  <shape y="{h}" shade="0.35" alpha="0.07" fade="7"><solid width="12.5"></solid></shape>
+  <shape y="{-h}" shade="0.45" alpha="0.3" fade="7"><solid width="8"></solid></shape>
+  <shape y="{-h}" shade="0.4" alpha="0.15" fade="7"><solid width="10.5"></solid></shape>
+  <shape y="{-h}" shade="0.35" alpha="0.07" fade="7"><solid width="12.5"></solid></shape>
+  <!-- The fibres: long thin dashes along the road, in the ribbons' planes. -->
+  <repeat id="i" value="520">
+    <number id="side" value="{2 * floor(rand(i + 0.9) * 2) - 1}"></number>
+    <shape y="{side * h}" shade="{0.35 + 0.55 * rand(i + 0.4)}" alpha="{0.15 + 0.35 * rand(i + 0.6)}" fade="7">
+      <dashed x="{(rand(i) - 0.5) * 9.5}" width="{0.3 + 1.4 * rand(i + 0.1)}" length="{80 + 250 * rand(i + 0.3)}" spacing="{15 + 70 * rand(i + 0.25)}" start="{6000 * rand(i + 0.75)}"></dashed>
+    </shape>
+  </repeat>
+  <!-- Stars: tiny white discs all around, within the fog's reach, fading
+       like the roads. -->
+  <repeat id="j" value="240">
+    <number id="b" value="{rand(j + 7) * 2 * PI}"></number>
+    <number id="s" value="{16 + 110 * rand(j + 7.5) * rand(j + 7.6)}"></number>
+    <feature spacing="{50 + 150 * rand(j + 7.25)}" start="{6000 * rand(j + 7.75)}">
+      <disk x="{s * cos(b)}" y="{s * sin(b)}" width="{0.25 + 0.3 * rand(j + 7.1)}" height="0.4" shade="1" fade="7"></disk>
+    </feature>
+  </repeat>
+  <!-- The very occasional bigger star. -->
+  <repeat id="k" value="24">
+    <number id="c" value="{rand(k + 11) * 2 * PI}"></number>
+    <number id="t" value="{30 + 100 * rand(k + 11.5)}"></number>
+    <feature spacing="{500 + 1200 * rand(k + 11.25)}" start="{6000 * rand(k + 11.75)}">
+      <disk x="{t * cos(c)}" y="{t * sin(c)}" width="{1.2 + 1.5 * rand(k + 11.1)}" height="2" shade="1" fade="7"></disk>
+    </feature>
+  </repeat>
+</drivey>

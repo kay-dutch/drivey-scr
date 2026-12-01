@@ -1,0 +1,69 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    name: test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest, ubuntu-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+      - name: Linux build deps
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+        if: runner.os != 'Windows'
+      - run: cargo clippy --locked -- -D warnings
+        if: runner.os == 'Windows'
+      - run: cargo test --locked
+      - name: Headless render
+        run: cargo run --release --locked -p nosignal -- --dump nosignal-dump.png --frames 60 --size 1280x720 --seed 1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dump-${{ matrix.os }}
+          path: nosignal-dump.png
+
+  mac-saver:
+    name: NoSignal.saver
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+      - run: scripts/build-mac-saver.sh universal
+      - run: ditto -c -k --keepParent dist/NoSignal.saver NoSignal.saver.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NoSignal.saver
+          path: NoSignal.saver.zip
+
+  windows-scr:
+    name: NoSignal.scr
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: powershell -ExecutionPolicy Bypass -File scripts\build-windows-scr.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NoSignal.scr
+          path: dist/NoSignal.scr

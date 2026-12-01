@@ -1,0 +1,32 @@
+[package]
+name = "drivey-scr"
+description = "Drivey, the 2005 twilight driving demo, as a native screensaver for macOS and Windows"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+drivey-core = { path = "../drivey-core" }
+drivey-gpu = { path = "../drivey-gpu" }
+wgpu.workspace = true
+clap.workspace = true
+anyhow.workspace = true
+fastrand.workspace = true
+winit.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSEvent", "NSResponder"] }
+libc = "0.2"
+
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_System_Registry", "Win32_System_Threading", "Win32_Graphics_Gdi", "Win32_UI_Shell", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_LibraryLoader"] }
+raw-window-handle.workspace = true
+
+[lints]
+workspace = true
