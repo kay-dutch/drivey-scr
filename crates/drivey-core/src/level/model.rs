@@ -5,10 +5,10 @@ use std::collections::HashMap;
 
 use glam::{DVec2, DVec3};
 
-use super::{Cityscape, Clouds, Feature, Item, Level, LevelError, LineKind, PartKind, Shape};
+use super::{Cityscape, Clouds, Feature, Item, Level, LevelError, LineKind, Part, PartKind, Shape};
 use crate::math::{fract, sanitize};
-use crate::mesh::{MeshData, Shading, extrude};
-use crate::paths::{Polygon, circle, offset_points_t, square};
+use crate::mesh::{MeshData, Shading, Star, StarKind, Strip, extrude, extrude_strips};
+use crate::paths::{Polygon, circle, offset_points_t, offset_sample, square};
 use crate::road::{Road, RoadSpec};
 
 /// Everything a level turns into.
@@ -20,6 +20,8 @@ pub struct Models {
     pub transparent: MeshData,
     /// Cloud discs, world-fixed, shown only from in-car cameras.
     pub clouds: MeshData,
+    /// Stars (`<star>` parts): drawn as camera-facing points.
+    pub stars: Vec<Star>,
     /// The built roads by id (the main road is `"mainRoad"`).
     pub roads: HashMap<String, Road>,
     /// Bounding-sphere radius of the opaque geometry (satellite camera
@@ -119,7 +121,45 @@ fn model_solid(road: &Road, elevate: Elevation, p: LineParams) -> Vec<Polygon> {
     }
 }
 
-fn model_dashed(road: &Road, elevate: Elevation, p: LineParams) -> Vec<Polygon> {
+/// A solid line as a [`Strip`]: both edges sampled at the union of the
+/// points either would take, a ring when it spans the whole loop.
+fn strip_solid(road: &Road, elevate: Elevation, p: LineParams) -> Option<Strip> {
+    if p.start == p.end {
+        return None;
+    }
+    let half = p.width.abs() / 2.0;
+    let (a, b) = (p.x - half, p.x + half);
+    let closed = (p.end - p.start).abs() >= 1.0;
+    let mut ts: Vec<f64> = offset_points_t(road, a, p.start, p.end, p.spacing)
+        .into_iter()
+        .chain(offset_points_t(road, b, p.start, p.end, p.spacing))
+        .map(|(_, t)| t)
+        .collect();
+    ts.sort_by(f64::total_cmp);
+    ts.dedup_by(|x, y| (*x - *y).abs() < 1e-9);
+    // Around the whole loop the last sample is the first one again.
+    if closed
+        && ts.len() > 1
+        && let (Some(&first), Some(&last)) = (ts.first(), ts.last())
+        && (last - first - 1.0).abs() < 1e-9
+    {
+        ts.pop();
+    }
+    let edge = |offset: f64| -> Vec<DVec3> {
+        ts.iter()
+            .map(|&t| offset_sample(road, t, offset).pos.extend(elevate(t)))
+            .collect()
+    };
+    Some(Strip {
+        left: edge(a),
+        right: edge(b),
+        closed,
+    })
+}
+
+/// The loop-fraction ranges of a dashed line's dashes, as solid-line
+/// parameters.
+fn dash_params(p: LineParams) -> Vec<LineParams> {
     if p.start == p.end {
         return Vec::new();
     }
@@ -134,19 +174,22 @@ fn model_dashed(road: &Road, elevate: Elevation, p: LineParams) -> Vec<Polygon> 
     }
     let num_dashes = ((end - start) / dash_span).floor().max(0.0) as usize;
     (0..num_dashes)
-        .flat_map(|i| {
+        .map(|i| {
             let dash_start = start + i as f64 * dash_span;
-            model_solid(
-                road,
-                elevate,
-                LineParams {
-                    start: dash_start,
-                    end: end.min(dash_start + p.length),
-                    spacing: 0.0,
-                    ..p
-                },
-            )
+            LineParams {
+                start: dash_start,
+                end: end.min(dash_start + p.length),
+                spacing: 0.0,
+                ..p
+            }
         })
+        .collect()
+}
+
+fn model_dashed(road: &Road, elevate: Elevation, p: LineParams) -> Vec<Polygon> {
+    dash_params(p)
+        .into_iter()
+        .flat_map(|dash| model_solid(road, elevate, dash))
         .collect()
 }
 
@@ -166,25 +209,117 @@ fn model_dotted(road: &Road, elevate: Elevation, p: LineParams) -> Vec<Polygon> 
         .collect()
 }
 
-fn model_line(kind: LineKind, road: &Road, elevate: Elevation, p: LineParams) -> Vec<Polygon> {
-    match kind {
-        LineKind::Solid => model_solid(road, elevate, p),
-        LineKind::Dashed => model_dashed(road, elevate, p),
-        LineKind::Dotted => model_dotted(road, elevate, p),
+/// A line as geometry: polygons for the tessellator (flat levels, as in
+/// Drivey), or, with `strips` (a level whose road climbs and dives),
+/// solid and dashed lines as [`Strip`]s.
+#[derive(Debug, Default)]
+struct LineGeometry {
+    polygons: Vec<Polygon>,
+    strips: Vec<Strip>,
+}
+
+fn model_line(
+    kind: LineKind,
+    road: &Road,
+    elevate: Elevation,
+    p: LineParams,
+    strips: bool,
+) -> LineGeometry {
+    match (kind, strips) {
+        (LineKind::Solid, true) => LineGeometry {
+            strips: strip_solid(road, elevate, p).into_iter().collect(),
+            ..Default::default()
+        },
+        (LineKind::Dashed, true) => LineGeometry {
+            strips: dash_params(p)
+                .into_iter()
+                .filter_map(|dash| strip_solid(road, elevate, dash))
+                .collect(),
+            ..Default::default()
+        },
+        (LineKind::Solid, false) => LineGeometry {
+            polygons: model_solid(road, elevate, p),
+            ..Default::default()
+        },
+        (LineKind::Dashed, false) => LineGeometry {
+            polygons: model_dashed(road, elevate, p),
+            ..Default::default()
+        },
+        (LineKind::Dotted, _) => LineGeometry {
+            polygons: model_dotted(road, elevate, p),
+            ..Default::default()
+        },
     }
 }
 
 fn part_kind_line(kind: PartKind) -> LineKind {
     match kind {
         PartKind::Box => LineKind::Dashed,
-        PartKind::Disk => LineKind::Dotted,
+        PartKind::Disk | PartKind::Star | PartKind::BigStar | PartKind::NeutronStar => {
+            LineKind::Dotted
+        }
         PartKind::Wire => LineKind::Solid,
     }
+}
+
+/// A feature's stars: one every `spacing` along the road, at `x` (and
+/// `-x` when mirrored), lifted by the elevation and the part's `y`.
+fn model_stars(road: &Road, elevate: Elevation, part: &Part, p: LineParams) -> Vec<Star> {
+    if p.start == p.end {
+        return Vec::new();
+    }
+    let kind = match part.kind {
+        PartKind::BigStar => StarKind::Big,
+        PartKind::NeutronStar => StarKind::Neutron,
+        _ => StarKind::Point,
+    };
+    let star = |(pos, t): (DVec2, f64)| Star {
+        pos: [pos.x as f32, pos.y as f32, (elevate(t) + part.y) as f32],
+        size: part.width.abs() as f32,
+        shade: part.shade as f32,
+        fade: part.fade as f32,
+        alpha: part.alpha as f32,
+        kind: kind as u8 as f32,
+        angle: part.angle.to_radians() as f32,
+        // Each star its own animation phase.
+        seed: (fract(t * 7919.0) * 100.0) as f32,
+        pad: [0.0; 2],
+    };
+    // Stars only at `start` plus whole spacings, short of `end`.  Drivey's
+    // dotted rows also put one at the end of the range, which with a
+    // start offset is the road's start, and over a whole loop is the
+    // first one again: extra stars at the seam, or two in one place.
+    let start = fract(p.start);
+    let mut end = fract(p.end);
+    if end <= start {
+        end += 1.0;
+    }
+    let points = |x: f64| -> Vec<(DVec2, f64)> {
+        if p.spacing <= 0.0 {
+            let s = offset_sample(road, start, x);
+            return vec![(s.pos, s.t)];
+        }
+        (0..)
+            .map(|k| start + f64::from(k) * p.spacing)
+            .take_while(|&t| t < end - 1e-9)
+            .map(|t| {
+                let s = offset_sample(road, t, x);
+                (s.pos, s.t)
+            })
+            .collect()
+    };
+    let mut stars: Vec<Star> = points(p.x).into_iter().map(star).collect();
+    if part.mirror {
+        stars.extend(points(-p.x).into_iter().map(star));
+    }
+    stars
 }
 
 /// Polygon groups with their extrusion parameters, before placement.
 struct Model {
     groups: Vec<Vec<Polygon>>,
+    /// Bands triangulated pair by pair (see [`extrude_strips`]).
+    strips: Vec<Strip>,
     height: f64,
     shading: Shading,
     y: f64,
@@ -194,6 +329,7 @@ struct Model {
 impl Model {
     fn mesh(&self) -> MeshData {
         let mut mesh = extrude(&self.groups, self.height, self.shading);
+        mesh.append(extrude_strips(&self.strips, self.height, self.shading));
         mesh.transform(DVec3::new(self.scale.x, self.scale.y, 1.0), self.y);
         mesh
     }
@@ -203,8 +339,14 @@ impl Model {
     }
 }
 
-fn model_shape(shape: &Shape, roads: &Roads, elevate: Elevation) -> Result<Model, LevelError> {
+fn model_shape(
+    shape: &Shape,
+    roads: &Roads,
+    elevate: Elevation,
+    strips: bool,
+) -> Result<Model, LevelError> {
     let mut groups = Vec::new();
+    let mut bands = Vec::new();
     for line in &shape.lines {
         let road = roads.road(&line.road)?;
         let road_length = road.length();
@@ -216,18 +358,24 @@ fn model_shape(shape: &Shape, roads: &Roads, elevate: Elevation) -> Result<Model
             spacing: line.spacing / road_length,
             length: line.length / road_length,
         };
-        groups.push(model_line(line.kind, road, elevate, p));
+        let mut add = |g: LineGeometry| {
+            groups.push(g.polygons);
+            bands.extend(g.strips);
+        };
+        add(model_line(line.kind, road, elevate, p, strips));
         if line.mirror {
-            groups.push(model_line(
+            add(model_line(
                 line.kind,
                 road,
                 elevate,
                 LineParams { x: -line.x, ..p },
+                strips,
             ));
         }
     }
     Ok(Model {
         groups,
+        strips: bands,
         height: shape.height,
         shading: Shading {
             shade: shape.shade,
@@ -243,13 +391,15 @@ fn model_feature(
     feature: &Feature,
     roads: &Roads,
     elevate: Elevation,
-) -> Result<Vec<Model>, LevelError> {
+    strips: bool,
+) -> Result<(Vec<Model>, Vec<Star>), LevelError> {
     let road = roads.road(&feature.road)?;
     let road_length = road.length();
     let start = sanitize(feature.start.map_or(f64::NAN, |s| s / road_length), 0.0);
     let end = sanitize(feature.end.map_or(f64::NAN, |e| e / road_length), 1.0);
     let spacing = feature.spacing / road_length;
     let mut models = Vec::new();
+    let mut stars = Vec::new();
     for part in &feature.parts {
         let p = LineParams {
             x: part.x,
@@ -259,30 +409,39 @@ fn model_feature(
             spacing,
             length: part.length / road_length,
         };
+        if matches!(
+            part.kind,
+            PartKind::Star | PartKind::BigStar | PartKind::NeutronStar
+        ) {
+            stars.extend(model_stars(road, elevate, part, p));
+            continue;
+        }
         let kind = part_kind_line(part.kind);
         let shading = Shading {
             shade: part.shade,
             alpha: part.alpha,
             fade: part.fade,
         };
-        let model = |groups| Model {
-            groups,
+        let model = |g: LineGeometry| Model {
+            groups: vec![g.polygons],
+            strips: g.strips,
             height: part.height,
             shading,
             y: part.y,
             scale: DVec2::ONE,
         };
-        models.push(model(vec![model_line(kind, road, elevate, p)]));
+        models.push(model(model_line(kind, road, elevate, p, strips)));
         if part.mirror {
-            models.push(model(vec![model_line(
+            models.push(model(model_line(
                 kind,
                 road,
                 elevate,
                 LineParams { x: -part.x, ..p },
-            )]));
+                strips,
+            )));
         }
     }
-    Ok(models)
+    Ok((models, stars))
 }
 
 fn model_cityscape(
@@ -331,6 +490,7 @@ fn model_cityscape(
         .enumerate()
         .map(|(index, &height)| Model {
             groups: by_height[index].iter().map(|sq| vec![sq.clone()]).collect(),
+            strips: Vec::new(),
             height,
             shading: Shading {
                 shade: city.shade,
@@ -353,6 +513,7 @@ fn model_clouds(clouds: &Clouds, rng: &mut fastrand::Rng) -> Model {
         })
         .collect();
     Model {
+        strips: Vec::new(),
         groups,
         height: 1.0,
         shading: Shading {
@@ -418,6 +579,9 @@ pub(super) fn model(level: &Level, seed: u64) -> Result<Models, LevelError> {
     };
     roads.get(super::MAIN_ROAD)?;
     let elevate = |t: f64| level.elevation(t);
+    // A road that climbs and dives needs its bands triangulated pair by
+    // pair (see `extrude_strips`); flat levels keep Drivey's polygons.
+    let strips = !level.profile.is_empty();
 
     // Build every road the items name first, so the items can be
     // modelled on all the cores (the Star Gate has 800 of them, sampled
@@ -443,17 +607,25 @@ pub(super) fn model(level: &Level, seed: u64) -> Result<Models, LevelError> {
         }
     }
     let roads_ref = &roads;
-    let parallel: Vec<Option<Result<Vec<Model>, LevelError>>> =
-        par_map(&level.items, |item| match item {
-            Item::Shape(shape) => Some(model_shape(shape, roads_ref, &elevate).map(|m| vec![m])),
-            Item::Feature(feature) => Some(model_feature(feature, roads_ref, &elevate)),
-            Item::Cityscape(_) | Item::Clouds(_) => None,
-        });
+    // A feature's models and its stars, or `None` for items done below.
+    type Modelled = Option<Result<(Vec<Model>, Vec<Star>), LevelError>>;
+    let parallel: Vec<Modelled> = par_map(&level.items, |item| match item {
+        Item::Shape(shape) => {
+            Some(model_shape(shape, roads_ref, &elevate, strips).map(|m| (vec![m], Vec::new())))
+        }
+        Item::Feature(feature) => Some(model_feature(feature, roads_ref, &elevate, strips)),
+        Item::Cityscape(_) | Item::Clouds(_) => None,
+    });
     let mut models: Vec<Model> = Vec::new();
+    let mut stars: Vec<Star> = Vec::new();
     let mut cloud_models: Vec<Model> = Vec::new();
     for (item, modelled) in level.items.iter().zip(parallel) {
         match (item, modelled) {
-            (_, Some(result)) => models.extend(result?),
+            (_, Some(result)) => {
+                let (m, s) = result?;
+                models.extend(m);
+                stars.extend(s);
+            }
             (Item::Cityscape(city), None) => {
                 models.extend(model_cityscape(city, &roads, &mut rng)?);
             }
@@ -489,6 +661,7 @@ pub(super) fn model(level: &Level, seed: u64) -> Result<Models, LevelError> {
         opaque = opaque.triangle_count(),
         transparent = transparent.triangle_count(),
         clouds = clouds.triangle_count(),
+        stars = stars.len(),
         world_radius,
         "modelled level"
     );
@@ -496,6 +669,7 @@ pub(super) fn model(level: &Level, seed: u64) -> Result<Models, LevelError> {
         opaque,
         transparent,
         clouds,
+        stars,
         roads: roads.built,
         world_radius,
     })
@@ -504,6 +678,50 @@ pub(super) fn model(level: &Level, seed: u64) -> Result<Models, LevelError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mesh::Vertex;
+
+    #[test]
+    fn climbing_bands_have_no_long_triangles() {
+        // A ring around a road that climbs and dives 30 m, and dashes on
+        // it: before strips, the tessellator fanned vertices hundreds of
+        // metres apart into tilted sheets.  Every triangle must stay
+        // within a few sample steps (the sampler takes about 7 m).
+        let level = level(
+            r#"<drivey length="3000" windiness="0.5" profile="30, 5, 0">
+                 <shape y="10" alpha="0.5"><solid width="12"></solid></shape>
+                 <shape y="-10" alpha="0.5"><dashed width="1" length="200" spacing="50"></dashed></shape>
+               </drivey>"#,
+        );
+        let models = level.model(7).unwrap();
+        let tris = &models.transparent.vertices;
+        assert!(!tris.is_empty());
+        let longest = tris
+            .chunks(3)
+            .flat_map(|t| {
+                let p = |v: &Vertex| DVec3::new(v.pos[0].into(), v.pos[1].into(), v.pos[2].into());
+                [
+                    p(&t[0]).distance(p(&t[1])),
+                    p(&t[1]).distance(p(&t[2])),
+                    p(&t[2]).distance(p(&t[0])),
+                ]
+            })
+            .fold(0.0, f64::max);
+        assert!(longest < 30.0, "a triangle edge {longest:.1} m long");
+    }
+
+    #[test]
+    fn one_star_per_spot() {
+        // One star a loop: one, not a pair on the same spot.
+        let level = level(
+            r#"<drivey length="1000"><feature spacing="1000" start="100"><big_star x="5"></big_star></feature>
+               <feature spacing="250"><star x="-5"></star></feature></drivey>"#,
+        );
+        let models = level.model(1).unwrap();
+        let big = models.stars.iter().filter(|s| s.kind == 1.0).count();
+        let points = models.stars.iter().filter(|s| s.kind == 0.0).count();
+        assert_eq!(big, 1);
+        assert_eq!(points, 4);
+    }
 
     fn level(text: &str) -> Level {
         Level::parse(text).unwrap()

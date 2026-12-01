@@ -418,6 +418,9 @@ fn feature(e: &Element) -> Result<Feature, LevelError> {
             "box" => PartKind::Box,
             "disk" => PartKind::Disk,
             "wire" => PartKind::Wire,
+            "star" => PartKind::Star,
+            "big_star" => PartKind::BigStar,
+            "neutron_star" => PartKind::NeutronStar,
             "number" | "repeat" | "road" => continue,
             other => {
                 tracing::warn!(tag = other, "unknown <feature> child, ignored");
@@ -436,6 +439,7 @@ fn feature(e: &Element) -> Result<Feature, LevelError> {
             height: child.f64("height", 0.0)?,
             z: child.f64("z", 0.0)?,
             length: child.f64("length", 0.0)?,
+            angle: child.f64("angle", 0.0)?,
         });
     }
     Ok(Feature {

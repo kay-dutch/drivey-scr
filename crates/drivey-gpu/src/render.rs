@@ -355,6 +355,9 @@ pub struct Frame<'a> {
     pub view: View,
     /// 0..1 blend toward the background (level changes).
     pub fade: f32,
+    /// Seconds, for animated sprites (the neutron stars' jets); wrapped
+    /// every 600 s by the renderer to keep `f32` precise.
+    pub time: f32,
     /// The cars in view (the own car too, when the camera is outside it).
     pub cars: &'a [CarInstance],
     /// The dashboard's part matrices in camera space, when it is shown.
@@ -370,6 +373,8 @@ pub fn car_model(pose: &Pose) -> DMat4 {
 /// A level ready to draw.
 #[derive(Debug)]
 pub struct Scene {
+    /// The stars, one instance each, and how many.
+    stars: Option<(wgpu::Buffer, u32)>,
     opaque: Option<GpuMesh>,
     transparent: Option<GpuMesh>,
     clouds: Option<GpuMesh>,
@@ -395,7 +400,16 @@ impl Scene {
             light: [1.0; 3],
         };
         let device = &gpu.device;
+        let stars = (!models.stars.is_empty()).then(|| {
+            let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("stars"),
+                contents: bytemuck::cast_slice(&models.stars),
+                usage: wgpu::BufferUsages::VERTEX,
+            });
+            (buffer, models.stars.len() as u32)
+        });
         Scene {
+            stars,
             opaque: GpuMesh::upload(device, "opaque", &models.opaque),
             transparent: GpuMesh::upload(device, "transparent", &models.transparent),
             clouds: GpuMesh::upload(device, "clouds", &models.clouds),
@@ -495,6 +509,7 @@ pub struct Renderer {
     format: wgpu::TextureFormat,
     opaque_pipeline: wgpu::RenderPipeline,
     blend_pipeline: wgpu::RenderPipeline,
+    star_pipeline: wgpu::RenderPipeline,
     uniforms: UniformBlock,
     bind_layout: wgpu::BindGroupLayout,
     width: u32,
@@ -584,11 +599,61 @@ impl Renderer {
         };
         let opaque_pipeline = pipeline("opaque", None);
         let blend_pipeline = pipeline("blend", Some(wgpu::BlendState::ALPHA_BLENDING));
+        let star_layout = wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<drivey_core::Star>() as wgpu::BufferAddress,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &wgpu::vertex_attr_array![
+                0 => Float32x3,
+                1 => Float32,
+                2 => Float32x4,
+                3 => Float32x4,
+            ],
+        };
+        let star_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("stars"),
+            layout: Some(&layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_star"),
+                compilation_options: Default::default(),
+                buffers: &[Some(star_layout)],
+            },
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                cull_mode: None,
+                ..Default::default()
+            },
+            // Hidden behind solid things, not hiding anything themselves.
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH_FORMAT,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::Greater),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: wgpu::MultisampleState {
+                count: SAMPLES,
+                ..Default::default()
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_star"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
         let (msaa_view, depth_view) = attachments(device, format, width, height);
         Renderer {
             format,
             opaque_pipeline,
             blend_pipeline,
+            star_pipeline,
             // World, sky, the default number of cars and the dashboard parts.
             uniforms: UniformBlock::new(device, &bind_layout, 2 + 8 + PARTS),
             bind_layout,
@@ -609,7 +674,7 @@ impl Renderer {
         (self.msaa_view, self.depth_view) = attachments(&gpu.device, self.format, width, height);
     }
 
-    fn uniforms(&self, model_view: DMat4, scene: &Scene, fade: f32) -> Uniforms {
+    fn uniforms(&self, model_view: DMat4, scene: &Scene, fade: f32, time: f32) -> Uniforms {
         let aspect = f64::from(self.width) / f64::from(self.height);
         let v4 = |c: [f32; 3]| [c[0], c[1], c[2], 1.0];
         Uniforms {
@@ -617,7 +682,12 @@ impl Renderer {
             projection: camera::projection(aspect).as_mat4().to_cols_array_2d(),
             gl_projection: camera::gl_projection(aspect).as_mat4().to_cols_array_2d(),
             resolution: [self.width as f32, self.height as f32, 0.0, 0.0],
-            params: [0.0, DITHER_MAGNITUDE, fade.clamp(0.0, 1.0), 0.0],
+            params: [
+                0.0,
+                DITHER_MAGNITUDE,
+                fade.clamp(0.0, 1.0),
+                time.rem_euclid(600.0),
+            ],
             full_tint: v4(scene.tints.full),
             dark_tint: v4(scene.tints.dark),
             light_tint: v4(scene.tints.light),
@@ -661,11 +731,12 @@ impl Renderer {
         target: &wgpu::TextureView,
     ) {
         let matrix = camera::view_matrix(&frame.pose, &frame.view);
-        let world = self.uniforms(matrix, scene, frame.fade);
+        let world = self.uniforms(matrix, scene, frame.fade, frame.time);
         let sky = self.uniforms(
             matrix * camera::sky_model(&frame.pose, &frame.view),
             scene,
             frame.fade,
+            frame.time,
         );
         self.uniforms.staging.clear();
         let world_at = self.uniforms.push(&world);
@@ -674,7 +745,7 @@ impl Renderer {
             .cars
             .iter()
             .map(|car| {
-                let u = self.uniforms(matrix * car_model(&car.pose), scene, frame.fade);
+                let u = self.uniforms(matrix * car_model(&car.pose), scene, frame.fade, frame.time);
                 self.uniforms.push(&u)
             })
             .collect();
@@ -684,7 +755,7 @@ impl Renderer {
             .flatten()
             .map(|m| {
                 // Camera space already: the model-view is the part matrix.
-                let u = self.uniforms(*m, scene, frame.fade);
+                let u = self.uniforms(*m, scene, frame.fade, frame.time);
                 self.uniforms.push(&u)
             })
             .collect();
@@ -743,6 +814,14 @@ impl Renderer {
                 if let Some(model) = scene.cars.get(car.model) {
                     draw(&mut pass, &model.opaque, at);
                 }
+            }
+            // Stars after everything solid, before the translucent layers
+            // that may lie in front of them.
+            if let Some((buffer, count)) = &scene.stars {
+                pass.set_pipeline(&self.star_pipeline);
+                pass.set_bind_group(0, &self.uniforms.bind_group, &[world_at]);
+                pass.set_vertex_buffer(0, buffer.slice(..));
+                pass.draw(0..6, 0..*count);
             }
             pass.set_pipeline(&self.blend_pipeline);
             draw(&mut pass, &scene.transparent, world_at);

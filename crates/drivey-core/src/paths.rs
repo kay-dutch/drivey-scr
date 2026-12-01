@@ -55,13 +55,13 @@ pub fn square(center: DVec2, width: f64) -> Polygon {
 }
 
 #[derive(Debug, Clone, Copy)]
-struct Sample {
-    t: f64,
-    pos: DVec2,
-    angle: f64,
+pub(crate) struct Sample {
+    pub(crate) t: f64,
+    pub(crate) pos: DVec2,
+    pub(crate) angle: f64,
 }
 
-fn offset_sample(road: &Road, t: f64, offset: f64) -> Sample {
+pub(crate) fn offset_sample(road: &Road, t: f64, offset: f64) -> Sample {
     let ft = fract(t);
     let tangent = road.tangent(ft);
     Sample {

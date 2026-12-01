@@ -376,6 +376,7 @@ impl State {
         let Some((pose, fade)) = drive.advance() else {
             return false;
         };
+        let time = drive.started.elapsed().as_secs_f32();
         let Some(show) = drive.show.as_ref() else {
             return false;
         };
@@ -389,6 +390,7 @@ impl State {
             pose,
             view,
             fade,
+            time,
             cars: &cars,
             dashboard: show.loaded.dashboard_matrices(&view),
         };

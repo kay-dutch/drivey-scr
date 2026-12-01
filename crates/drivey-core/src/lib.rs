@@ -19,7 +19,7 @@ pub mod settings;
 
 pub use car::{Car, Controls, DrivingSide, Sim};
 pub use level::{Level, LevelError, Models};
-pub use mesh::{MeshData, Vertex};
+pub use mesh::{MeshData, Star, StarKind, Vertex};
 pub use road::{Approximation, Road};
 pub use schedule::Schedule;
 pub use settings::Settings;

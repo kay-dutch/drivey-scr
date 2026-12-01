@@ -30,6 +30,45 @@ pub struct Vertex {
     pub bulge: f32,
 }
 
+/// What a [`Star`] looks like.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StarKind {
+    /// A soft round dot.
+    Point = 0,
+    /// A slightly darker disc under a very bright four-pointed star.
+    Big = 1,
+    /// A darker disc with two bright twisting jets from its poles.
+    Neutron = 2,
+}
+
+/// A star: drawn by the shader as a sprite that always faces the camera
+/// (Drivey has only extruded polygons, whose discs read as rectangles
+/// seen edge-on).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct Star {
+    /// World position, z up.
+    pub pos: [f32; 3],
+    /// Diameter, metres: of the dot (points), of the four points' span
+    /// (big stars), of the disc's sprite (neutron stars, whose jets
+    /// reach four times as far each way).
+    pub size: f32,
+    /// Shade 0..1 through the duotone ramp.
+    pub shade: f32,
+    /// Darkening with distance, as on [`Vertex::fade`].
+    pub fade: f32,
+    /// Opacity at the centre.
+    pub alpha: f32,
+    /// [`StarKind`] as a number, for the shader.
+    pub kind: f32,
+    /// On-screen rotation, radians (the jets' direction, the points').
+    pub angle: f32,
+    /// A per-star number for the shader's animation phase.
+    pub seed: f32,
+    /// Padding to 48 bytes.
+    pub pad: [f32; 2],
+}
+
 /// A triangle list.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct MeshData {
@@ -224,6 +263,88 @@ pub fn extrude(groups: &[Vec<Polygon>], height: f64, shading: Shading) -> MeshDa
                     vertex(bx, by, b.z + depth, 1.0),
                     vertex(ax, ay, a.z + depth, 1.0),
                 ]);
+            }
+        }
+    }
+    MeshData { vertices }
+}
+
+/// A band along a road given by its two edges sampled at the same points
+/// (index `i` on one edge pairs with index `i` on the other), closed into
+/// a ring or open at both ends.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Strip {
+    /// One edge, each point with its base height.
+    pub left: Vec<DVec3>,
+    /// The other edge, same length.
+    pub right: Vec<DVec3>,
+    /// Whether the last pair joins the first (a band around the loop).
+    pub closed: bool,
+}
+
+/// Extrude strips like [`extrude`] does polygons: a top cap, a bottom
+/// cap and walls along both edges (and across the ends of an open strip),
+/// but triangulated pair by pair, so no triangle reaches further than one
+/// sample step.  A general tessellator, which sees only the flat outline,
+/// fans one vertex out to points hundreds of metres along the other edge;
+/// on a road that climbs and dives those triangles become huge tilted
+/// sheets.
+pub fn extrude_strips(strips: &[Strip], height: f64, shading: Shading) -> MeshData {
+    let depth = height.abs().max(1e-7);
+    let vertex = |p: DVec3, up: bool| Vertex {
+        pos: [
+            p.x as f32,
+            p.y as f32,
+            (p.z + if up { depth } else { 0.0 }) as f32,
+        ],
+        shade: shading.shade as f32,
+        alpha: shading.alpha as f32,
+        fade: shading.fade as f32,
+        bulge: if up { 1.0 } else { -1.0 },
+    };
+    // Two triangles over a quad a-b-c-d (in order around it).
+    let quad = |v: &mut Vec<Vertex>, a: Vertex, b: Vertex, c: Vertex, d: Vertex| {
+        v.extend([a, b, c, a, c, d]);
+    };
+    let mut vertices = Vec::new();
+    for strip in strips {
+        let n = strip.left.len().min(strip.right.len());
+        if n < 2 {
+            continue;
+        }
+        let segments = if strip.closed { n } else { n - 1 };
+        for i in 0..segments {
+            let j = (i + 1) % n;
+            let (l0, l1, r0, r1) = (strip.left[i], strip.left[j], strip.right[i], strip.right[j]);
+            for up in [true, false] {
+                quad(
+                    &mut vertices,
+                    vertex(l0, up),
+                    vertex(l1, up),
+                    vertex(r1, up),
+                    vertex(r0, up),
+                );
+            }
+            for (a, b) in [(l0, l1), (r0, r1)] {
+                quad(
+                    &mut vertices,
+                    vertex(a, false),
+                    vertex(b, false),
+                    vertex(b, true),
+                    vertex(a, true),
+                );
+            }
+        }
+        if !strip.closed {
+            for i in [0, n - 1] {
+                let (l, r) = (strip.left[i], strip.right[i]);
+                quad(
+                    &mut vertices,
+                    vertex(l, false),
+                    vertex(r, false),
+                    vertex(r, true),
+                    vertex(l, true),
+                );
             }
         }
     }

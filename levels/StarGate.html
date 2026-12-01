@@ -9,7 +9,7 @@
        softened at the edges by fainter
        wider layers, textured with hundreds of long thin translucent fibres running
        along the direction of travel. The sides are open onto a starfield of tiny
-       white discs flying past. Space is a black fog: everything fades with
+       white points flying past (`star` parts: round, camera-facing dots, an addition to Drivey's language). Space is a black fog: everything fades with
        distance at the same rate (the fade attribute), and stars are placed no
        farther out than the fog lets them show, which keeps the geometry down.
        Tuned for a screen about 2000 pixels high (Drivey's fade scales with it). -->
@@ -34,7 +34,7 @@
     <number id="b" value="{rand(j + 7) * 2 * PI}"></number>
     <number id="s" value="{16 + 110 * rand(j + 7.5) * rand(j + 7.6)}"></number>
     <feature spacing="{50 + 150 * rand(j + 7.25)}" start="{6000 * rand(j + 7.75)}">
-      <disk x="{s * cos(b)}" y="{s * sin(b)}" width="{0.25 + 0.3 * rand(j + 7.1)}" height="0.4" shade="1" fade="7"></disk>
+      <star x="{s * cos(b)}" y="{s * sin(b)}" width="{0.55 + 0.65 * rand(j + 7.1)}" shade="1" fade="7"></star>
     </feature>
   </repeat>
   <!-- The very occasional bigger star. -->
@@ -42,7 +42,23 @@
     <number id="c" value="{rand(k + 11) * 2 * PI}"></number>
     <number id="t" value="{30 + 100 * rand(k + 11.5)}"></number>
     <feature spacing="{500 + 1200 * rand(k + 11.25)}" start="{6000 * rand(k + 11.75)}">
-      <disk x="{t * cos(c)}" y="{t * sin(c)}" width="{1.2 + 1.5 * rand(k + 11.1)}" height="2" shade="1" fade="7"></disk>
+      <star x="{t * cos(c)}" y="{t * sin(c)}" width="{2.4 + 2.8 * rand(k + 11.1)}" shade="1" fade="7"></star>
     </feature>
   </repeat>
+  <!-- A few outstanding objects close to the path, one every 25 s or so:
+       two big stars (a darker disc under a bright four-pointed star) and
+       two neutron stars (a darker disc with two twisting jets), only a
+       little bigger than the nearest stars. -->
+  <feature spacing="6000" start="600">
+    <big_star x="11" y="2" width="2.2" angle="0" shade="1" fade="7"></big_star>
+  </feature>
+  <feature spacing="6000" start="2100">
+    <neutron_star x="-12" y="-3" width="1.6" angle="20" shade="1" fade="7"></neutron_star>
+  </feature>
+  <feature spacing="6000" start="3600">
+    <big_star x="-11" y="-1.5" width="2.2" angle="12" shade="1" fade="7"></big_star>
+  </feature>
+  <feature spacing="6000" start="4900">
+    <neutron_star x="12" y="3.5" width="1.6" angle="-25" shade="1" fade="7"></neutron_star>
+  </feature>
 </drivey>

@@ -49,6 +49,150 @@ fn vs_main(v: VertexIn) -> VertexOut {
     return out;
 }
 
+// Stars: one camera-facing sprite per star (six vertices, no vertex
+// buffer), drawn by the fragment shader.  Three kinds: a crisp round dot;
+// a big star (a darker disc under a bright four-pointed star); a neutron
+// star (a darker disc with two twisting jets).  Never smaller than
+// two pixels across; one that would be smaller is dimmed instead (in
+// proportion to its size, not its area, so distant stars still read as
+// speckles), and fades rather than flickers.
+struct StarIn {
+    @location(0) position: vec3<f32>,
+    @location(1) size: f32,
+    // shade, fade, alpha, kind
+    @location(2) look: vec4<f32>,
+    // angle (radians), animation seed, unused, unused
+    @location(3) extra: vec4<f32>,
+};
+
+struct StarOut {
+    @builtin(position) clip: vec4<f32>,
+    // Sprite coordinates, in units of the star's radius.
+    @location(0) local: vec2<f32>,
+    @location(1) shade: f32,
+    @location(2) alpha: f32,
+    @location(3) @interpolate(flat) kind: f32,
+    @location(4) @interpolate(flat) seed: f32,
+};
+
+const MIN_STAR_PIXELS: f32 = 2.0;
+// Largest radius of an ordinary star, as a fraction of the screen height.
+const MAX_STAR_SCREEN: f32 = 0.006;
+// A neutron star's jets reach this many radii each way.
+const JET_LENGTH: f32 = 4.0;
+// The jets' twist, radians a second: a whole turn every 2 s, so the
+// 600 s wrap of the time uniform never shows as a jump.
+const TWIST: f32 = 3.14159265;
+
+@vertex
+fn vs_star(@builtin(vertex_index) index: u32, s: StarIn) -> StarOut {
+    var corners = array<vec2<f32>, 6>(
+        vec2(-1.0, -1.0), vec2(1.0, -1.0), vec2(1.0, 1.0),
+        vec2(-1.0, -1.0), vec2(1.0, 1.0), vec2(-1.0, 1.0),
+    );
+    let kind = s.look.w;
+    var extent = vec2<f32>(1.0, 1.0);
+    if kind > 1.5 {
+        extent = vec2<f32>(1.0, JET_LENGTH);
+    }
+    let local = corners[index] * extent;
+    let c = cos(s.extra.x);
+    let sn = sin(s.extra.x);
+    let turned = vec2<f32>(c * local.x - sn * local.y, sn * local.x + c * local.y);
+
+    let view_pos = u.model_view * vec4<f32>(s.position, 1.0);
+    let screen_z = (u.gl_projection * view_pos).z;
+    var clip = u.projection * view_pos;
+    // Radius in pixels at this distance (projection[1][1] is the focal
+    // length in units of half the screen height).
+    let w = max(clip.w, 1e-4);
+    let pixels = 0.5 * s.size * u.projection[1][1] * 0.5 * u.resolution.y / w;
+    var shown = max(pixels, MIN_STAR_PIXELS);
+    // An ordinary star the path happens to pass right by (a hairpin brings
+    // the camera within metres of one) would fill a corner like a moon;
+    // it stays a dot of at most this radius instead.
+    if kind < 0.5 {
+        shown = min(shown, MAX_STAR_SCREEN * u.resolution.y);
+    }
+    let dim = min(1.0, pixels / shown);
+    clip = vec4<f32>(clip.xy + turned * shown * 2.0 / u.resolution.xy * clip.w, clip.zw);
+    var out: StarOut;
+    out.clip = clip;
+    out.local = local;
+    out.shade = clamp(s.look.x - s.look.y * screen_z / u.resolution.y, 0.0, 1.0);
+    out.alpha = s.look.z * dim;
+    out.kind = kind;
+    out.seed = s.extra.y;
+    return out;
+}
+
+fn ramp(shade: f32) -> vec3<f32> {
+    if shade < 0.5 {
+        return mix(u.dark_tint.rgb, u.full_tint.rgb, shade * 2.0);
+    }
+    return mix(u.full_tint.rgb, u.light_tint.rgb, shade * 2.0 - 1.0);
+}
+
+// The darker disc under big and neutron stars: `radius` in sprite units,
+// a soft edge and a faint halo.  Returns colour and coverage.
+fn disc(p: vec2<f32>, radius: f32, shade: f32) -> vec4<f32> {
+    let r = length(p);
+    let body = 1.0 - smoothstep(radius * 0.85, radius, r);
+    // Gone well before the sprite's edge, or the square would show.
+    let halo = 0.35 * exp(-3.0 * r * r / (radius * radius * 4.0)) * (1.0 - smoothstep(0.6, 0.95, r));
+    return vec4<f32>(ramp(shade - 0.2), max(body * 0.95, halo));
+}
+
+@fragment
+fn fs_star(in: StarOut) -> @location(0) vec4<f32> {
+    let t = u.params.w;
+    var color: vec3<f32>;
+    var cover: f32;
+    if in.kind < 0.5 {
+        // A flat round dot with a crisp edge, smoothed over about a pixel
+        // (Drivey's cut-out look; a glow made the stars look like clouds).
+        let d = length(in.local);
+        let edge = max(fwidth(d), 1e-4);
+        cover = 1.0 - smoothstep(0.9 - edge, 0.9 + edge, d);
+        color = ramp(in.shade);
+    } else if in.kind < 1.5 {
+        // Big star: a four-pointed star (an astroid, its tips rounded off
+        // by the soft edge) over a darker disc.
+        let under = disc(in.local, 0.55, in.shade);
+        let p = abs(in.local) + vec2<f32>(1e-4);
+        let twinkle = 1.0 + 0.04 * sin(t * 2.3 + in.seed);
+        let f = pow(pow(p.x, 0.62) + pow(p.y, 0.62), 1.0 / 0.62) / twinkle;
+        let rays = 1.0 - smoothstep(0.8, 1.0, f);
+        color = mix(under.rgb, ramp(in.shade), rays);
+        cover = max(under.a, rays);
+    } else {
+        // Neutron star: a darker disc and two jets.  Each jet is a flat
+        // ribbon twisting about its axis: its two edges, at plus and minus
+        // half its width times cos(twist), cross where it turns edge-on.
+        // It flares toward the tip, curls a little and fades out.
+        let under = disc(in.local, 0.6, in.shade);
+        let side = sign(in.local.y);
+        let along = abs(in.local.y);
+        let s = clamp(along / JET_LENGTH, 0.0, 1.0);
+        let half = 0.1 + 0.5 * s * s;
+        let twist = along * 2.2 - side * t * TWIST + in.seed;
+        let curl = 0.25 * s * sin(along * 1.3 + in.seed + side);
+        let e = half * cos(twist);
+        let thick = 0.05 + 0.04 * s;
+        let a = in.local.x - curl - e;
+        let b = in.local.x - curl + e;
+        let edges = exp(-(a * a) / (thick * thick)) + exp(-(b * b) / (thick * thick));
+        let inside = step(abs(in.local.x - curl), abs(e)) * 0.3;
+        let fade_in = smoothstep(0.35, 0.65, along);
+        let fade_out = pow(1.0 - s, 1.2);
+        let jet = clamp(edges + inside, 0.0, 1.0) * fade_in * fade_out;
+        let bright = clamp(jet * 1.8, 0.0, 1.0);
+        color = mix(under.rgb, ramp(in.shade), bright);
+        cover = max(under.a, bright);
+    }
+    return vec4<f32>(mix(color, u.background.rgb, u.params.z), in.alpha * cover);
+}
+
 fn rand(uv: vec2<f32>, t: f32) -> f32 {
     let a = 12.9898;
     let b = 78.233;

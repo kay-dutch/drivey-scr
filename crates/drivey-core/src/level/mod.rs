@@ -237,9 +237,18 @@ pub enum PartKind {
     Disk,
     /// A solid line sampled every `spacing`.
     Wire,
+    /// A star every `spacing`: a round point of light facing the camera,
+    /// `width` across, at height `y` (not in Drivey; `height` is unused).
+    Star,
+    /// A big star: a darker disc under a bright four-pointed star,
+    /// `width` across the points, turned by `angle` degrees.
+    BigStar,
+    /// A neutron star: a darker disc `width` across with two twisting
+    /// jets, four widths long each, along `angle` degrees from vertical.
+    NeutronStar,
 }
 
-/// `<box>`, `<disk>`, `<wire>`.
+/// `<box>`, `<disk>`, `<wire>`, `<star>`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Part {
     /// Box, disk or wire.
@@ -254,7 +263,7 @@ pub struct Part {
     pub mirror: bool,
     /// Lateral offset.
     pub x: f64,
-    /// Width (disc radius for disks).
+    /// Width (disc radius for disks, glow diameter for stars).
     pub width: f64,
     /// Base height.
     pub y: f64,
@@ -265,6 +274,8 @@ pub struct Part {
     pub z: f64,
     /// Box length along the road, metres.
     pub length: f64,
+    /// On-screen rotation of star sprites, degrees.
+    pub angle: f64,
 }
 
 /// `<cityscape>`.

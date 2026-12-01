@@ -730,6 +730,7 @@ impl App {
                     pose: show.loaded.pose(),
                     view,
                     fade: show.fade,
+                    time: self.started.elapsed().as_secs_f32(),
                     cars: &cars,
                     dashboard: show.loaded.dashboard_matrices(&view),
                 };
@@ -799,6 +800,7 @@ impl App {
                 pose: show.loaded.pose(),
                 view,
                 fade: show.fade,
+                time: self.started.elapsed().as_secs_f32(),
                 cars: &cars,
                 dashboard: show.loaded.dashboard_matrices(&view),
             };

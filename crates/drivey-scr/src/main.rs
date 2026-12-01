@@ -167,6 +167,7 @@ fn dump(cli: &Cli, settings: &Settings, loader: &Loader, path: &std::path::Path)
         pose: loaded.pose(),
         view,
         fade: 0.0,
+        time: cli.seconds as f32,
         cars: &cars,
         dashboard: loaded.dashboard_matrices(&view),
     };
