@@ -99,6 +99,8 @@ a timer at idle priority, about a tenth of one core on an Apple M1 for one
 screen, and the GPU does the rest. The Star Gate is the heaviest level by
 far; the others are a few hundred thousand triangles.
 
+<img src="docs/pipeline.jpg" alt="The rendering pipeline: a 30 Hz timer on an idle-priority thread, about a tenth of one CPU core per screen, and the GPU doing the rest" width="820">
+
 **Several monitors?** Yes. The main one looks ahead; the ones to its left and
 right are turned by exactly their field of view, so the three make one
 seamless picture. Any further monitors stay black. The Screens checkboxes
