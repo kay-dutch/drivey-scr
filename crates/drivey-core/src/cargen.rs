@@ -117,6 +117,7 @@ fn vertex(p: DVec3, shade: f64, alpha: f64) -> Vertex {
         alpha: alpha as f32,
         fade: 0.0,
         bulge: 0.0,
+        blink: 0.0,
     }
 }
 

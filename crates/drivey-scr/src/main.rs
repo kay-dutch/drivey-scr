@@ -170,6 +170,7 @@ fn dump(cli: &Cli, settings: &Settings, loader: &Loader, path: &std::path::Path)
         time: cli.seconds as f32,
         cars: &cars,
         dashboard: loaded.dashboard_matrices(&view),
+        cockpit: loaded.cockpit_visible(&view),
     };
     let rgba = render::render_to_rgba(&gpu, &mut renderer, &scene, &frame)?;
     let ms = started.elapsed().as_secs_f64() * 1000.0;

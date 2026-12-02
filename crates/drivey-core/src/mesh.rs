@@ -28,6 +28,10 @@ pub struct Vertex {
     /// −1 for bottom vertices, +1 for top, 0 for none: the shader nudges
     /// them apart by about a pixel to hide cracks between caps and walls.
     pub bulge: f32,
+    /// 0 for a steady shade; otherwise the number (in 255ths, from 1) of
+    /// a cockpit light the shader lights up now and then (see
+    /// [`crate::cockpit`]).
+    pub blink: f32,
 }
 
 /// What a [`Star`] looks like.
@@ -235,6 +239,7 @@ pub fn extrude(groups: &[Vec<Polygon>], height: f64, shading: Shading) -> MeshDa
         alpha: shading.alpha as f32,
         fade: shading.fade as f32,
         bulge,
+        blink: 0.0,
     };
     let mut vertices = Vec::new();
     for group in groups {
@@ -301,6 +306,7 @@ pub fn extrude_strips(strips: &[Strip], height: f64, shading: Shading) -> MeshDa
         alpha: shading.alpha as f32,
         fade: shading.fade as f32,
         bulge: if up { 1.0 } else { -1.0 },
+        blink: 0.0,
     };
     // Two triangles over a quad a-b-c-d (in order around it).
     let quad = |v: &mut Vec<Vertex>, a: Vertex, b: Vertex, c: Vertex, d: Vertex| {
@@ -371,6 +377,7 @@ pub fn sky_dome(sky_low: f64, sky_high: f64) -> MeshData {
             alpha: 1.0,
             fade: 0.0,
             bulge: 0.0,
+            blink: 0.0,
         };
         (at(-HALF_LENGTH), at(HALF_LENGTH))
     };

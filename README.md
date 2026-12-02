@@ -80,7 +80,7 @@ screen saver control panel open the same dialog:
 - **Camera, middle screen**: driver's seat, hood, or behind the car. Side
   screens always continue the view sideways.
 - **Dashboard**: the original's gauges and steering wheel in the driver's
-  view. Off by default; it is distracting.
+  view; in the Star Gate, a starship cockpit instead. Off by default.
 - **Screens**: one checkbox per monitor, left to right. Untick the ones
   you want to keep using: on Windows the saver leaves them uncovered and
   the mouse works there without ending it; on macOS, where the system

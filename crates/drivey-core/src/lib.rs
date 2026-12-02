@@ -7,6 +7,7 @@
 pub mod camera;
 pub mod car;
 pub mod cargen;
+pub mod cockpit;
 pub mod dashboard;
 pub mod level;
 pub mod levels;

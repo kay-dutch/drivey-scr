@@ -237,7 +237,12 @@ impl GpuVertex {
         let byte = |x: f32| (x.clamp(0.0, 1.0) * 255.0).round() as u8;
         GpuVertex {
             pos: v.pos,
-            packed: [byte(v.shade), byte(v.alpha), byte((v.bulge + 1.0) / 2.0), 0],
+            packed: [
+                byte(v.shade),
+                byte(v.alpha),
+                byte((v.bulge + 1.0) / 2.0),
+                byte(v.blink),
+            ],
             fade: v.fade,
         }
     }
@@ -362,6 +367,9 @@ pub struct Frame<'a> {
     pub cars: &'a [CarInstance],
     /// The dashboard's part matrices in camera space, when it is shown.
     pub dashboard: Option<[DMat4; PARTS]>,
+    /// Whether to draw the starship console (the dashboard on levels
+    /// that have one).
+    pub cockpit: bool,
 }
 
 /// The car's model matrix: at its position, heading `angle` (the model
@@ -381,6 +389,9 @@ pub struct Scene {
     sky: Option<GpuMesh>,
     cars: Vec<CarGpu>,
     dashboard: Vec<Option<GpuMesh>>,
+    /// The starship console, on levels that have one instead of the car
+    /// dashboard.
+    cockpit: Option<GpuMesh>,
     /// The palette.
     pub tints: Tints,
     /// Clear colour: the ground shade through the palette.
@@ -426,6 +437,11 @@ impl Scene {
                 .iter()
                 .map(|m| GpuMesh::upload(device, "dashboard", m))
                 .collect(),
+            cockpit: if level.cockpit {
+                GpuMesh::upload(device, "cockpit", &drivey_core::cockpit::cockpit())
+            } else {
+                None
+            },
             background: tints.blend(level.ground),
             tints,
         }
@@ -759,6 +775,16 @@ impl Renderer {
                 self.uniforms.push(&u)
             })
             .collect();
+        // The console is in camera space, at the distance where its units
+        // (half the screen height) fill the screen: a 90° vertical field
+        // of view shows ±d at distance d.
+        let cockpit_at = (frame.cockpit && scene.cockpit.is_some()).then(|| {
+            const D: f64 = 0.2;
+            let m = DMat4::from_translation(glam::DVec3::new(0.0, 0.0, -D))
+                * DMat4::from_scale(glam::DVec3::splat(D));
+            let u = self.uniforms(m, scene, frame.fade, frame.time);
+            self.uniforms.push(&u)
+        });
         self.uniforms
             .upload(&gpu.device, &gpu.queue, &self.bind_layout);
 
@@ -835,6 +861,10 @@ impl Renderer {
                 for (mesh, &at) in scene.dashboard.iter().zip(&dash_at) {
                     draw(&mut pass, mesh, at);
                 }
+            }
+            if let Some(at) = cockpit_at {
+                pass.set_pipeline(&self.opaque_pipeline);
+                draw(&mut pass, &scene.cockpit, at);
             }
         }
         gpu.queue.submit([encoder.finish()]);

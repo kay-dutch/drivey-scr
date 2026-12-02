@@ -362,6 +362,7 @@ fn build_level(root: &Element, roads: HashMap<String, RoadSpec>) -> Result<Level
         num_lanes: root.f64("num-lanes", 1.0)?,
         spin: root.f64("spin", 0.0)?,
         traffic: root.text("traffic") != Some("false"),
+        cockpit: root.text("cockpit") == Some("true"),
         profile: root
             .list("profile")?
             .unwrap_or_default()

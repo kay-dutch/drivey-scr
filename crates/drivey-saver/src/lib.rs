@@ -393,6 +393,7 @@ impl State {
             time,
             cars: &cars,
             dashboard: show.loaded.dashboard_matrices(&view),
+            cockpit: show.loaded.cockpit_visible(&view),
         };
         if let Err(e) = self.target.render_into(
             &self.gpu,

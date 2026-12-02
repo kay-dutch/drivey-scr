@@ -733,6 +733,7 @@ impl App {
                     time: self.started.elapsed().as_secs_f32(),
                     cars: &cars,
                     dashboard: show.loaded.dashboard_matrices(&view),
+                    cockpit: show.loaded.cockpit_visible(&view),
                 };
                 screen.renderer.render(gpu, &show.scene, &frame, &target);
             }
@@ -803,6 +804,7 @@ impl App {
                 time: self.started.elapsed().as_secs_f32(),
                 cars: &cars,
                 dashboard: show.loaded.dashboard_matrices(&view),
+                cockpit: show.loaded.cockpit_visible(&view),
             };
             let result = render_to_rgba(gpu, &mut renderer, &show.scene, &frame)
                 .and_then(|rgba| drivey_gpu::write_png(std::path::Path::new(&path), &rgba, w, h));

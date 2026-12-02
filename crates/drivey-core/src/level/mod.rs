@@ -90,6 +90,9 @@ pub struct Level {
     /// Whether other cars drive this level (an addition: off in the
     /// Star Gate).
     pub traffic: bool,
+    /// Whether the dashboard is the starship cockpit console instead of
+    /// the car's (an addition: the Star Gate).
+    pub cockpit: bool,
     /// Elevation along the road (an addition: the Star Gate climbs and
     /// dives): a sum of sine waves `amplitude · sin(2π · cycles · t +
     /// phase)` over the loop fraction `t`, as `(amplitude, cycles,

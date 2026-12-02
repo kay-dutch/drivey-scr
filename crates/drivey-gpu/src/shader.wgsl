@@ -24,7 +24,8 @@ struct Uniforms {
 
 struct VertexIn {
     @location(0) position: vec3<f32>,
-    // shade, alpha, (bulge + 1) / 2, unused: bytes read as 0..1.
+    // shade, alpha, (bulge + 1) / 2, cockpit light number / 255 (0 = none):
+    // bytes read as 0..1.
     @location(1) packed: vec4<f32>,
     @location(2) fade: f32,
 };
@@ -33,15 +34,41 @@ struct VertexOut {
     @builtin(position) clip: vec4<f32>,
     @location(0) shade: f32,
     @location(1) alpha: f32,
+    // 0..1 toward the cockpit's amber flash colour.
+    @location(2) flash: f32,
 };
+
+// The cockpit light's glow: a warm amber, kept low.
+const FLASH_COLOR: vec3<f32> = vec3<f32>(1.0, 0.8, 0.25);
+const FLASH_STRENGTH: f32 = 0.6;
+// Seconds of one cockpit light's cycle (see vs_main).
+const LIGHT_CYCLE: f32 = 40.0;
 
 @vertex
 fn vs_main(v: VertexIn) -> VertexOut {
     var view_pos = u.model_view * vec4<f32>(v.position, 1.0);
     let screen_z = (u.gl_projection * view_pos).z;
     var out: VertexOut;
-    out.shade = clamp(v.packed.x - v.fade * screen_z / u.resolution.y, 0.0, 1.0);
+    let shade = v.packed.x;
+    var flash = 0.0;
+    let light = round(v.packed.w * 255.0);
+    if light > 0.0 {
+        // The cockpit's triangle lights (see drivey_core::cockpit), a slow
+        // kaleidoscope: each runs its own 40 s cycle from its own offset:
+        // fades in over 4 s, stays lit 16 to 30 s (a new pick each cycle),
+        // fades out over 4 s, and stays dark the rest of the cycle (2 to
+        // 16 s).  On average it glows 27 s of 40 counting half of each
+        // fade, so about two thirds are lit at any moment.  600 s (the time
+        // uniform's wrap) is 15 cycles.
+        let t = u.params.w + fract(sin(light * 91.7) * 43758.5453) * LIGHT_CYCLE;
+        let cycle = floor(t / LIGHT_CYCLE);
+        let k = t - cycle * LIGHT_CYCLE;
+        let lit = 16.0 + 14.0 * fract(sin(cycle * 12.9898 + light * 78.233) * 43758.5453);
+        flash = smoothstep(0.0, 4.0, k) * (1.0 - smoothstep(4.0 + lit, 8.0 + lit, k));
+    }
+    out.shade = clamp(shade - v.fade * screen_z / u.resolution.y, 0.0, 1.0);
     out.alpha = v.packed.y;
+    out.flash = flash * FLASH_STRENGTH;
     // About a pixel up or down, to hide cracks between caps and walls.
     let bulge = v.packed.z * 2.0 - 1.0;
     view_pos.y += bulge * screen_z * 0.9 / u.resolution.y;
@@ -213,5 +240,6 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     } else {
         color = mix(u.full_tint.rgb, u.light_tint.rgb, shade * 2.0 - 1.0);
     }
+    color = mix(color, FLASH_COLOR, in.flash);
     return vec4<f32>(mix(color, u.background.rgb, u.params.z), in.alpha);
 }

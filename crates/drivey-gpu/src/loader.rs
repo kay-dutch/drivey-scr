@@ -72,8 +72,19 @@ impl Loaded {
     /// The dashboard's part matrices for `view`: only in the forward
     /// driver's view, and only when switched on.
     pub fn dashboard_matrices(&self, view: &View) -> Option<[DMat4; PARTS]> {
-        (self.show_dashboard && view.mount == Mount::Driver && view.yaw == 0.0)
+        (self.dashboard_view(view) && !self.level.cockpit)
             .then(|| self.dashboard.matrices(self.sim.car.tilt))
+    }
+
+    /// Whether to draw the starship console for `view`: the dashboard on
+    /// levels that have one, under the same conditions.
+    pub fn cockpit_visible(&self, view: &View) -> bool {
+        self.dashboard_view(view) && self.level.cockpit
+    }
+
+    /// The forward driver's view with the dashboard switched on.
+    fn dashboard_view(&self, view: &View) -> bool {
+        self.show_dashboard && view.mount == Mount::Driver && view.yaw == 0.0
     }
 
     /// The cars to draw for `view`: the others, plus the own car when
