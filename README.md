@@ -9,7 +9,7 @@
 [![Release][badge-release]](../../releases)
 [![Build][badge-ci]](../../actions/workflows/release.yml)
 [![Platforms][badge-platforms]](../../releases)
-![ᐰ](docs/paai.svg)
+[![ᐰ](docs/paai.svg)](../../releases)
 
 In 2005 Mark Pursey wrote [Drivey](http://web.archive.org/web/20211022163339/https://drivey.com/),
 a small demo of a drive at dusk: roads, posts, wires, overpasses and cities
