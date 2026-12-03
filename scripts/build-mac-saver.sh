@@ -43,6 +43,15 @@ mkdir -p "$OUT/Contents/MacOS" "$OUT/Contents/Resources"
 sed "s/@VERSION@/$VERSION/g" crates/drivey-saver/Info.plist > "$OUT/Contents/Info.plist"
 cp "target/$DIR/$LIB" "$OUT/Contents/MacOS/Drivey"
 install_name_tool -id "@executable_path/../MacOS/Drivey" "$OUT/Contents/MacOS/Drivey" 2>/dev/null || true
+# The picture System Settings shows in its screen saver chooser (without it,
+# a generic spiral): the Industrial Zone (--seed 7 --seconds 25, rendered at
+# 1920x1248, cropped to 45:29), in the sizes and format of Apple's template:
+# thumbnail.png 90x58 and thumbnail@2x.png 180x116, RGB without alpha, plus
+# the same pair joined into a HiDPI thumbnail.tiff as Aerial ships it.  The
+# chooser loads it with NSBundle imageForResource:"thumbnail".
+cp assets/saver/thumbnail.png "assets/saver/thumbnail@2x.png" "$OUT/Contents/Resources/"
+tiffutil -cathidpicheck assets/saver/thumbnail.png "assets/saver/thumbnail@2x.png" \
+  -out "$OUT/Contents/Resources/thumbnail.tiff" 2>/dev/null
 printf 'BNDL????' > "$OUT/Contents/PkgInfo"
 codesign --force --sign - --timestamp=none "$OUT"
 echo "built $OUT ($(lipo -archs "$OUT/Contents/MacOS/Drivey"))"

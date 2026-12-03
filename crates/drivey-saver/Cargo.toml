@@ -20,7 +20,7 @@ tracing-subscriber.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSObject", "NSGeometry", "NSCoder", "NSDate", "NSString", "NSArray", "NSEnumerator", "NSURL"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSObject", "NSGeometry", "NSCoder", "NSDate", "NSString", "NSArray", "NSEnumerator", "NSURL", "NSNotification", "NSDistributedNotificationCenter"] }
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSView", "NSResponder", "NSGraphicsContext", "NSGraphics", "NSColor", "NSWindow", "NSScreen", "NSButton", "NSControl", "NSCell", "NSButtonCell", "NSPopUpButton", "NSMenu", "NSTextField", "NSUserInterfaceValidation", "NSBitmapImageRep", "NSImageRep", "NSGraphics", "NSWorkspace", "NSFont", "NSText", "objc2-core-foundation"] }
 objc2-screen-saver = { version = "0.3", default-features = false, features = ["std", "ScreenSaverView", "objc2-app-kit"] }
 

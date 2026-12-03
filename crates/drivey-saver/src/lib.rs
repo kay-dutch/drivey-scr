@@ -38,7 +38,8 @@ use objc2_app_kit::{
     NSTextField, NSView, NSWindow, NSWindowStyleMask, NSWorkspace,
 };
 use objc2_foundation::{
-    NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString, NSTimeInterval, NSURL,
+    NSDistributedNotificationCenter, NSNotification, NSObject, NSObjectProtocol, NSPoint, NSRect,
+    NSSize, NSString, NSTimeInterval, NSURL,
 };
 use objc2_screen_saver::ScreenSaverView;
 
@@ -150,6 +151,10 @@ impl Drive {
             side = ?settings.side,
             camera = ?settings.camera,
             speed_mph = settings.speed,
+            cars = settings.cars,
+            dashboard = settings.dashboard,
+            fps = settings.fps,
+            monitors = ?settings.monitors,
             is_preview,
             "starting a drive"
         );
@@ -435,6 +440,9 @@ struct Ivars {
     role: Cell<ScreenRole>,
     /// Whether the renderer may be started (cleared after a failure).
     enabled: Cell<bool>,
+    /// Whether the host stopped this view (`stopAnimation`) since it last
+    /// started it; such a view does not start itself again.
+    host_stopped: Cell<bool>,
 }
 
 define_class!(
@@ -458,11 +466,13 @@ define_class!(
                 is_preview: Cell::new(is_preview),
                 role: Cell::new(ScreenRole::Middle),
                 enabled: Cell::new(true),
+                host_stopped: Cell::new(false),
             });
             // SAFETY: calling the superclass's designated initializer.
             let this: Option<Retained<Self>> = unsafe { msg_send![super(this), initWithFrame: frame, isPreview: is_preview] };
             this.map(|this| {
                 let mtm = MainThreadMarker::from(&*this);
+                watch_lifecycle(mtm);
                 let role = if is_preview {
                     ScreenRole::Middle
                 } else {
@@ -498,15 +508,26 @@ define_class!(
         #[unsafe(method_id(configureSheet))]
         fn configure_sheet(&self) -> Option<Retained<NSWindow>> {
             let mtm = MainThreadMarker::from(self);
+            // A fresh sheet on every click: a window kept from an earlier
+            // click can come back frozen once the host has wedged (see
+            // liquid-glass-screensaver's notes).  An earlier sheet still
+            // attached is ended first, so it cannot hold up the new one.
+            let stale = SHEET.with(|cell| {
+                cell.borrow().as_ref().and_then(|old| {
+                    let window = old.window();
+                    window.sheetParent().map(|parent| parent.endSheet(&window))
+                })
+            });
             let sheet = SettingsSheet::new(Settings::load(), mtm);
             let window = sheet.window();
             // The host may release this view as soon as it has the window
-            // (System Settings asks a throwaway preview view), so the sheet's
-            // controller, the target of its controls, is kept here instead
-            // until the sheet closes.  Kept by the view, it died with it and
-            // Save, Cancel and the rest did nothing (fixed in NoSignal first).
-            OPEN_SHEET.with(|open| *open.borrow_mut() = Some(sheet));
-            tracing::info!("settings sheet opened");
+            // (System Settings asks a throwaway preview view), and the
+            // sheet's controls hold their target weakly, so the controller
+            // lives in `SHEET`, not in the view (fixed in NoSignal first).
+            // The previous one goes now that nothing is shown by it.
+            let previous = SHEET.with(|cell| cell.borrow_mut().replace(sheet));
+            drop(previous);
+            tracing::info!(stale = stale.is_some(), "settings sheet requested");
             Some(window)
         }
 
@@ -519,6 +540,7 @@ define_class!(
         fn start_animation(&self) {
             // SAFETY: calling the superclass implementation.
             let _: () = unsafe { msg_send![super(self), startAnimation] };
+            self.ivars().host_stopped.set(false);
             // The window is known by now: settle the role.
             if !self.ivars().is_preview.get() && self.ivars().state.borrow().is_none() {
                 let role = screen_role(self, MainThreadMarker::from(self));
@@ -533,6 +555,21 @@ define_class!(
         fn stop_animation(&self) {
             // SAFETY: calling the superclass implementation.
             let _: () = unsafe { msg_send![super(self), stopAnimation] };
+            self.ivars().host_stopped.set(true);
+            // Let the drive go; a later startAnimation starts or joins one
+            // again.  The host does not always destroy views it stops, so
+            // they must not keep one running.
+            let had = self.ivars().state.borrow_mut().take().is_some();
+            tracing::info!(had_drive = had, "stopAnimation");
+        }
+
+        #[unsafe(method(removeFromSuperview))]
+        fn remove_from_superview(&self) {
+            // The host sometimes removes a view without ever stopping it.
+            let had = self.ivars().state.borrow_mut().take().is_some();
+            tracing::info!(had_drive = had, "removeFromSuperview");
+            // SAFETY: calling the superclass implementation.
+            let _: () = unsafe { msg_send![super(self), removeFromSuperview] };
         }
 
         #[unsafe(method(setFrameSize:))]
@@ -572,6 +609,25 @@ define_class!(
         #[unsafe(method(drawRect:))]
         fn draw_rect(&self, _dirty: NSRect) {
             let bounds = self.bounds();
+            // The System Settings preview is often served by a host that only
+            // draws the view and never starts it (always so in a fresh host
+            // process, after the last one quit on willstop), which left the
+            // preview frozen on its first frame.  A view on screen that the
+            // host has not stopped starts its own animation; ghosts (no area)
+            // and stopped views stay still.
+            // SAFETY: plain query on a fully initialised view.
+            let animating = unsafe { self.isAnimating() };
+            if !animating
+                && !self.ivars().host_stopped.get()
+                && bounds.size.width >= 1.0
+                && bounds.size.height >= 1.0
+                && self.window().is_some_and(|w| w.isVisible())
+            {
+                tracing::info!("drawn but never started: starting the animation");
+                // SAFETY: plain call on a fully initialised view, on the main
+                // thread; no borrow of the view's state is held here.
+                unsafe { self.startAnimation() };
+            }
             self.ensure_state();
             let mut guard = self.ivars().state.borrow_mut();
             // Nothing new since the last draw: the host is driving the
@@ -641,9 +697,16 @@ impl DriveyView {
         )
     }
 
-    /// Create the GPU state on first use.
+    /// Create the GPU state on first use, once the view has an area: a view
+    /// with none is a "ghost" System Settings makes just to ask for the
+    /// Options sheet (and may never destroy), and starts nothing.
     fn ensure_state(&self) {
-        if !self.ivars().enabled.get() || self.ivars().state.borrow().is_some() {
+        let size = self.bounds().size;
+        if !self.ivars().enabled.get()
+            || self.ivars().state.borrow().is_some()
+            || size.width < 1.0
+            || size.height < 1.0
+        {
             return;
         }
         let is_preview = self.ivars().is_preview.get();
@@ -671,6 +734,79 @@ impl DriveyView {
     }
 }
 
+define_class!(
+    // SAFETY: NSObject has no subclassing requirements; Lifecycle does not
+    // implement Drop.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "DriveyLifecycle"]
+    struct Lifecycle;
+
+    unsafe impl NSObjectProtocol for Lifecycle {}
+
+    impl Lifecycle {
+        #[unsafe(method(screenSaverWillStop:))]
+        fn screen_saver_will_stop(&self, _note: &NSNotification) {
+            leave_host("com.apple.screensaver.willstop");
+        }
+
+        #[unsafe(method(systemWillSleep:))]
+        fn system_will_sleep(&self, _note: &NSNotification) {
+            leave_host("will sleep");
+        }
+    }
+);
+
+thread_local! {
+    /// The process's one lifecycle observer, registered by the first view.
+    static LIFECYCLE: std::cell::OnceCell<Retained<Lifecycle>> = const { std::cell::OnceCell::new() };
+}
+
+/// Quit the host process when the screen saver stops or the Mac goes to
+/// sleep.  legacyScreenSaver does not reliably tear a saver down after a
+/// run: views it stops are often never destroyed, and the process lingers
+/// wedged, so Preview works once and nothing more (Aerial's
+/// ScreenSaverMinimal and liquid-glass-screensaver both document it; this
+/// is liquid-glass's fix, by way of NoSignal).  The host is disposable:
+/// macOS starts a fresh one for the next run, preview or Options.
+fn leave_host(why: &str) {
+    tracing::info!(why, "leaving the screen saver host process");
+    std::process::exit(0);
+}
+
+/// Register the process-wide observer for the saver stopping and for sleep
+/// (once; on the main thread).
+fn watch_lifecycle(mtm: MainThreadMarker) {
+    LIFECYCLE.with(|cell| {
+        cell.get_or_init(|| {
+            let this = Lifecycle::alloc(mtm).set_ivars(());
+            // SAFETY: NSObject's plain init.
+            let this: Retained<Lifecycle> = unsafe { msg_send![super(this), init] };
+            // SAFETY: the observer is kept alive in `LIFECYCLE` for the life
+            // of the process, and the selectors are methods of its class
+            // taking one NSNotification.
+            unsafe {
+                NSDistributedNotificationCenter::defaultCenter().addObserver_selector_name_object(
+                    &this,
+                    sel!(screenSaverWillStop:),
+                    Some(&NSString::from_str("com.apple.screensaver.willstop")),
+                    None,
+                );
+                NSWorkspace::sharedWorkspace()
+                    .notificationCenter()
+                    .addObserver_selector_name_object(
+                        &this,
+                        sel!(systemWillSleep:),
+                        Some(objc2_app_kit::NSWorkspaceWillSleepNotification),
+                        None,
+                    );
+            }
+            tracing::info!("watching for the saver stopping and for sleep");
+            this
+        });
+    });
+}
+
 /// Dialog choices for the enums, in popup order.
 const SIDES: [DrivingSide; 2] = [DrivingSide::Right, DrivingSide::Left];
 const MOUNTS: [Mount; 3] = [Mount::Driver, Mount::Hood, Mount::Chase];
@@ -688,9 +824,9 @@ fn pretty(name: &str) -> String {
 }
 
 thread_local! {
-    /// The settings sheet's controller while the sheet is up.  Only the
-    /// main thread touches it.
-    static OPEN_SHEET: RefCell<Option<Retained<SettingsSheet>>> = const { RefCell::new(None) };
+    /// The latest settings sheet's controller, kept until the next Options
+    /// click replaces it.  Only the main thread touches it.
+    static SHEET: RefCell<Option<Retained<SettingsSheet>>> = const { RefCell::new(None) };
 }
 
 /// The controls of the settings sheet.
@@ -794,6 +930,12 @@ impl SettingsSheet {
                 false,
             )
         };
+        // A window made from Rust must not release itself on close: the
+        // `Retained` here owns it, and a second release would free it under
+        // the host.
+        // SAFETY: turning the flag off is what makes holding the window in a
+        // `Retained` sound; it is set before anything can close the window.
+        unsafe { window.setReleasedWhenClosed(false) };
         let content = window.contentView().expect("a window has a content view");
         let label = |text: &str, x: f64, y: f64, width: f64| {
             let l = NSTextField::labelWithString(&NSString::from_str(text), mtm);
@@ -973,8 +1115,8 @@ impl SettingsSheet {
         });
         // SAFETY: NSObject's plain init.
         let this: Retained<Self> = unsafe { msg_send![super(this), init] };
-        // SAFETY: the target is `this`, kept alive in `OPEN_SHEET` for as
-        // long as the sheet is up.
+        // SAFETY: the target is `this`, kept alive in `SHEET` until the
+        // next sheet replaces this one, after this sheet has ended.
         unsafe {
             this.ivars().level.setTarget(Some(&this));
             this.ivars().level.setAction(Some(sel!(levelChanged:)));
@@ -986,8 +1128,8 @@ impl SettingsSheet {
         this.update_minutes();
 
         let button = |title: &str, x: f64, action: objc2::runtime::Sel| {
-            // SAFETY: the target is `this`, kept alive in `OPEN_SHEET` for
-            // as long as the sheet is up.
+            // SAFETY: the target is `this`, kept alive in `SHEET` (see
+            // above).
             let b = unsafe {
                 NSButton::buttonWithTitle_target_action(
                     &NSString::from_str(title),
@@ -1047,22 +1189,17 @@ impl SettingsSheet {
         iv.minutes.setEnabled(iv.level.indexOfSelectedItem() == 0);
     }
 
+    /// End the sheet the way the host began it, so its completion handler
+    /// runs and System Settings can show the sheet again later.  The
+    /// controller stays in `SHEET` until the next click replaces it.
     fn close(&self) {
-        let window = &self.ivars().window;
-        if let Some(parent) = window.sheetParent() {
-            parent.endSheet(window);
-        } else {
-            window.close();
+        let window = self.ivars().window.clone();
+        let parent = window.sheetParent();
+        match &parent {
+            Some(parent) => parent.endSheet(&window),
+            None => window.orderOut(None),
         }
-        tracing::info!("settings sheet closed");
-        // Let go of the controller once the button action that called this
-        // has returned (dropping it here would free `self` mid-call).
-        let leaving = OPEN_SHEET.with(|open| open.borrow_mut().take());
-        if let Some(sheet) = leaving {
-            // Hand the last reference to the autorelease pool, which drains
-            // after the current event, once this method has returned.
-            let _ = Retained::autorelease_return(sheet);
-        }
+        tracing::info!(had_parent = parent.is_some(), "settings sheet closed");
     }
 }
 

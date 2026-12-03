@@ -24,5 +24,7 @@
 	<string>GPL-3.0-or-later. A port of Drivey (Mark Pursey, 2005) via Drivey.js (Rezmason).</string>
 	<key>NSPrincipalClass</key>
 	<string>DriveyView</string>
+	<key>ScreenSaverThumbnail</key>
+	<string>thumbnail</string>
 </dict>
 </plist>

@@ -92,6 +92,18 @@ copy in its sandbox container, which the Options sheet edits) and
 `%APPDATA%\Drivey\` on Windows. The file holds one setting the dialogs do
 not show: `fps`, 30 by default, 0 for the display's rate.
 
+**Known macOS bug: Options does nothing after switching savers.** Once you
+pick another screen saver in System Settings and come back (or close and
+reopen the screen saver chooser), clicking Options can do nothing at all.
+This is a bug in macOS's own screen saver host, not in Drivey: other
+screen savers with options (Aerial too) behave the same. Quit System
+Settings (⌘Q) and open it again; if that is not enough, restart the
+screen saver host as well:
+
+```
+killall legacyScreenSaver; killall "System Settings"
+```
+
 ## Questions
 
 **How much does it cost to run?** Little. It draws 30 frames a second from
@@ -149,7 +161,7 @@ zips and the checksums.
 Drivey is Mark Pursey's (2005); Drivey.js, the source this port follows, is
 [Rezmason](https://github.com/Rezmason/drivey)'s. The screen saver shell
 comes from [NoSignal](https://github.com/kay-dutch/nosignal) (MIT). The
-Star Gate is after the film's wormhole, modelled from the sequence by eye.
+Star Gate is after the film's wormhole, modelled by eye.
 
 GPL-3.0-or-later, like Drivey.js: see [LICENSE](LICENSE).
 

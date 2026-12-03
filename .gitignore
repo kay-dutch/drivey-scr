@@ -3,6 +3,7 @@
 *.png
 !reference/drivey-js/readme_assets/*.png
 !docs/*.png
+!assets/saver/*.png
 *.mp4
 .DS_Store
 CLAUDE.local.md
