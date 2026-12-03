@@ -160,7 +160,7 @@ zips and the checksums.
 
 Drivey is Mark Pursey's (2005); Drivey.js, the source this port follows, is
 [Rezmason](https://github.com/Rezmason/drivey)'s. The screen saver shell
-comes from [NoSignal](https://github.com/kay-dutch/nosignal) (MIT). The
+comes from [NoSignal](https://github.com/kay-dutch/nosignal-scr) (MIT). The
 Star Gate is after the film's wormhole, modelled by eye.
 
 GPL-3.0-or-later, like Drivey.js: see [LICENSE](LICENSE).
