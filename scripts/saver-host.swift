@@ -42,7 +42,22 @@ func allSubviews(_ v: NSView) -> [NSView] { v.subviews + v.subviews.flatMap(allS
 DispatchQueue.main.asyncAfter(deadline: .now() + seconds) {
     // Exercise the settings sheet: open it, picture it, change a few
     // controls and press Save (with SAVER_HOST_SAVE=1; otherwise Cancel).
-    if view.hasConfigureSheet, let sheet = view.configureSheet {
+    // SAVER_HOST_DROP_VIEW=1 asks a throwaway preview view for the sheet and
+    // releases that view before the sheet is used, as System Settings can
+    // (the controls must keep working; from NoSignal's host).
+    let dropView = ProcessInfo.processInfo.environment["SAVER_HOST_DROP_VIEW"] == "1"
+    var sheetSource: ScreenSaverView? = view
+    if dropView {
+        sheetSource = cls.init(frame: NSRect(x: 0, y: 0, width: 300, height: 200), isPreview: true)
+    }
+    let maybeSheet: NSWindow? = autoreleasepool {
+        sheetSource?.hasConfigureSheet == true ? sheetSource?.configureSheet : nil
+    }
+    if dropView {
+        sheetSource = nil
+        print("released the view that made the sheet")
+    }
+    if let sheet = maybeSheet {
         print("configure sheet: \(sheet.frame.size)")
         window.beginSheet(sheet) { _ in print("sheet ended") }
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
@@ -55,6 +70,20 @@ DispatchQueue.main.asyncAfter(deadline: .now() + seconds) {
                         .replacingOccurrences(of: ".png", with: "-sheet.png")
                     try? png.write(to: URL(fileURLWithPath: path))
                     print("wrote \(path) \(rep.pixelsWide)x\(rep.pixelsHigh)")
+                }
+                // SAVER_HOST_LIST=1: the sheet's labels and controls, top to
+                // bottom (its PDF picture comes out blank, so this is how to
+                // check the layout).
+                if ProcessInfo.processInfo.environment["SAVER_HOST_LIST"] == "1" {
+                    let rows = allSubviews(content).compactMap { v -> (CGFloat, CGFloat, String)? in
+                        if let f = v as? NSTextField { return (v.frame.maxY, v.frame.minX, "label  " + f.stringValue) }
+                        if let p = v as? NSPopUpButton { return (v.frame.maxY, v.frame.minX, "popup  " + (p.titleOfSelectedItem ?? "")) }
+                        if let b = v as? NSButton { return (v.frame.maxY, v.frame.minX, "button " + b.title) }
+                        return nil
+                    }
+                    for (y, x, text) in rows.sorted(by: { ($0.0, -$0.1) > ($1.0, -$1.1) }) {
+                        print(String(format: "%5.0f %5.0f  ", y, x) + text)
+                    }
                 }
                 let popups = allSubviews(content).compactMap { $0 as? NSPopUpButton }
                 let buttons = allSubviews(content).compactMap { $0 as? NSButton }

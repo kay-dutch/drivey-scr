@@ -435,8 +435,6 @@ struct Ivars {
     role: Cell<ScreenRole>,
     /// Whether the renderer may be started (cleared after a failure).
     enabled: Cell<bool>,
-    /// The settings sheet while it is open.
-    sheet: RefCell<Option<Retained<SettingsSheet>>>,
 }
 
 define_class!(
@@ -460,7 +458,6 @@ define_class!(
                 is_preview: Cell::new(is_preview),
                 role: Cell::new(ScreenRole::Middle),
                 enabled: Cell::new(true),
-                sheet: RefCell::new(None),
             });
             // SAFETY: calling the superclass's designated initializer.
             let this: Option<Retained<Self>> = unsafe { msg_send![super(this), initWithFrame: frame, isPreview: is_preview] };
@@ -503,7 +500,13 @@ define_class!(
             let mtm = MainThreadMarker::from(self);
             let sheet = SettingsSheet::new(Settings::load(), mtm);
             let window = sheet.window();
-            *self.ivars().sheet.borrow_mut() = Some(sheet);
+            // The host may release this view as soon as it has the window
+            // (System Settings asks a throwaway preview view), so the sheet's
+            // controller, the target of its controls, is kept here instead
+            // until the sheet closes.  Kept by the view, it died with it and
+            // Save, Cancel and the rest did nothing (fixed in NoSignal first).
+            OPEN_SHEET.with(|open| *open.borrow_mut() = Some(sheet));
+            tracing::info!("settings sheet opened");
             Some(window)
         }
 
@@ -682,6 +685,12 @@ fn pretty(name: &str) -> String {
         out.push(c);
     }
     out
+}
+
+thread_local! {
+    /// The settings sheet's controller while the sheet is up.  Only the
+    /// main thread touches it.
+    static OPEN_SHEET: RefCell<Option<Retained<SettingsSheet>>> = const { RefCell::new(None) };
 }
 
 /// The controls of the settings sheet.
@@ -869,6 +878,27 @@ impl SettingsSheet {
             })
             .collect();
         let cars = popup(180.0, y, 240.0, &cars_items, settings.cars_index() as isize);
+        y -= 40.0;
+        label("Driving side", 20.0, y + 3.0, 160.0);
+        let side = popup(
+            180.0,
+            y,
+            240.0,
+            &strings(&["Right", "Left"]),
+            SIDES.iter().position(|&s| s == settings.side).unwrap_or(0) as isize,
+        );
+        y -= 40.0;
+        label("Camera, middle screen", 20.0, y + 3.0, 160.0);
+        let camera = popup(
+            180.0,
+            y,
+            240.0,
+            &strings(&["Driver's seat", "Hood", "Behind the car"]),
+            MOUNTS
+                .iter()
+                .position(|&m| m == settings.camera)
+                .unwrap_or(0) as isize,
+        );
         y -= 34.0;
         // SAFETY: no target or action; the state is read back on save.
         let dashboard = unsafe {
@@ -889,27 +919,6 @@ impl SettingsSheet {
             NSControlStateValueOff
         });
         content.addSubview(&dashboard);
-        y -= 40.0;
-        label("Drive on the", 20.0, y + 3.0, 160.0);
-        let side = popup(
-            180.0,
-            y,
-            240.0,
-            &strings(&["Right", "Left"]),
-            SIDES.iter().position(|&s| s == settings.side).unwrap_or(0) as isize,
-        );
-        y -= 40.0;
-        label("Camera, middle screen", 20.0, y + 3.0, 160.0);
-        let camera = popup(
-            180.0,
-            y,
-            240.0,
-            &strings(&["Driver's seat", "Hood", "Behind the car"]),
-            MOUNTS
-                .iter()
-                .position(|&m| m == settings.camera)
-                .unwrap_or(0) as isize,
-        );
 
         y -= 40.0;
         label("Screens", 20.0, y + 3.0, 160.0);
@@ -964,8 +973,8 @@ impl SettingsSheet {
         });
         // SAFETY: NSObject's plain init.
         let this: Retained<Self> = unsafe { msg_send![super(this), init] };
-        // SAFETY: the target is `this`, kept alive by the view that owns
-        // the sheet for as long as the sheet is up.
+        // SAFETY: the target is `this`, kept alive in `OPEN_SHEET` for as
+        // long as the sheet is up.
         unsafe {
             this.ivars().level.setTarget(Some(&this));
             this.ivars().level.setAction(Some(sel!(levelChanged:)));
@@ -977,8 +986,8 @@ impl SettingsSheet {
         this.update_minutes();
 
         let button = |title: &str, x: f64, action: objc2::runtime::Sel| {
-            // SAFETY: the target is `this`, kept alive by the view that owns
-            // the sheet for as long as the sheet is up.
+            // SAFETY: the target is `this`, kept alive in `OPEN_SHEET` for
+            // as long as the sheet is up.
             let b = unsafe {
                 NSButton::buttonWithTitle_target_action(
                     &NSString::from_str(title),
@@ -1044,6 +1053,15 @@ impl SettingsSheet {
             parent.endSheet(window);
         } else {
             window.close();
+        }
+        tracing::info!("settings sheet closed");
+        // Let go of the controller once the button action that called this
+        // has returned (dropping it here would free `self` mid-call).
+        let leaving = OPEN_SHEET.with(|open| open.borrow_mut().take());
+        if let Some(sheet) = leaving {
+            // Hand the last reference to the autorelease pool, which drains
+            // after the current event, once this method has returned.
+            let _ = Retained::autorelease_return(sheet);
         }
     }
 }

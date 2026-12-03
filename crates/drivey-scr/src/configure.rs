@@ -8,7 +8,7 @@ use anyhow::Result;
 use drivey_core::camera::Mount;
 use drivey_core::car::DrivingSide;
 use drivey_core::levels;
-use drivey_core::settings::{RANDOM, SPEED_CHOICES, Settings};
+use drivey_core::settings::{CARS_CHOICES, RANDOM, SPEED_CHOICES, Settings};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
     CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, COLOR_BTNFACE, CreateFontW, DEFAULT_CHARSET,
@@ -162,8 +162,9 @@ struct Dialog {
     hand: windows_sys::Win32::UI::WindowsAndMessaging::HCURSOR,
     /// What the dialog started from.
     settings: Settings,
-    /// Whether Save wrote the file.
-    saved: bool,
+    /// Whether Save wrote the file (a `Cell`: the state is only ever
+    /// reached through shared references, see `dialog`).
+    saved: std::cell::Cell<bool>,
 }
 
 impl Dialog {
@@ -223,14 +224,17 @@ impl Dialog {
 }
 
 /// The dialog the state hangs on, if the window has one yet.
-unsafe fn dialog<'a>(hwnd: HWND) -> Option<&'a mut Dialog> {
+unsafe fn dialog<'a>(hwnd: HWND) -> Option<&'a Dialog> {
     // SAFETY: GWLP_USERDATA holds either 0 or the `Box<Dialog>` pointer
     // `run` set before any control existed, and the box outlives the
     // window.
-    let p = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *mut Dialog;
-    // SAFETY: as above; the message loop is single-threaded, so no other
-    // reference is live while this one is used.
-    unsafe { p.as_mut() }
+    let p = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const Dialog;
+    // SAFETY: as above.  Only shared references are handed out (the one
+    // field that changes, `saved`, is a `Cell`), so the nested calls
+    // Windows makes into the window procedure while a handler runs (Save
+    // destroys the window, which sends WM_DESTROY at once) may hold
+    // overlapping references; all on this one thread.
+    unsafe { p.as_ref() }
 }
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -281,7 +285,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                                     cars = settings.cars,
                                     "settings saved from the dialog"
                                 );
-                                d.saved = true;
+                                d.saved.set(true);
                                 // SAFETY: our own live window.
                                 unsafe { DestroyWindow(hwnd) };
                             }
@@ -564,9 +568,16 @@ pub fn run(parent: Option<isize>) -> Result<bool> {
     let speed = combo(ID_SPEED, y, &speed_items, settings.speed_index());
     y += ROW;
     label("Other cars", y);
-    let cars_items: Vec<String> = ["None", "A few", "More", "Plenty"]
+    // The same choices as the macOS sheet: the numbers themselves.
+    let cars_items: Vec<String> = CARS_CHOICES
         .iter()
-        .map(|s| s.to_string())
+        .map(|&n| {
+            if n == 0 {
+                "None".to_string()
+            } else {
+                n.to_string()
+            }
+        })
         .collect();
     let cars = combo(ID_CARS, y, &cars_items, settings.cars_index());
     y += ROW;
@@ -586,6 +597,21 @@ pub fn run(parent: Option<isize>) -> Result<bool> {
         .unwrap_or(0);
     let camera = combo(ID_CAMERA, y, &camera_items, camera_selected);
     y += ROW;
+    // In the same order as the macOS sheet: the dashboard right after the
+    // camera it belongs to, then the screens.
+    let dashboard = child(
+        "BUTTON",
+        "Dashboard in the driver's view",
+        BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP,
+        ID_DASHBOARD,
+        control_x,
+        y + 4,
+        control_w,
+        22,
+    );
+    // SAFETY: a live checkbox.
+    unsafe { SendMessageW(dashboard, BM_SETCHECK, usize::from(settings.dashboard), 0) };
+    y += 30;
     label("Screens", y);
     // One checkbox per screen, left to right, the primary marked; four
     // to a row.
@@ -615,19 +641,6 @@ pub fn run(parent: Option<isize>) -> Result<bool> {
         })
         .collect();
     y += ROW + 22 * screen_rows;
-    let dashboard = child(
-        "BUTTON",
-        "Dashboard in the driver's view",
-        BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP,
-        ID_DASHBOARD,
-        control_x,
-        y + 4,
-        control_w,
-        22,
-    );
-    // SAFETY: a live checkbox.
-    unsafe { SendMessageW(dashboard, BM_SETCHECK, usize::from(settings.dashboard), 0) };
-    y += 30;
     let button_w = 90;
     child(
         "BUTTON",
@@ -678,7 +691,7 @@ pub fn run(parent: Option<isize>) -> Result<bool> {
         fonts: vec![normal, bold, small],
         hand,
         settings,
-        saved: false,
+        saved: std::cell::Cell::new(false),
     });
     let dialog = Box::into_raw(dialog);
     // SAFETY: the pointer stays valid until after the message loop, when
@@ -712,5 +725,5 @@ pub fn run(parent: Option<isize>) -> Result<bool> {
         // SAFETY: fonts created above and no longer selected anywhere.
         unsafe { DeleteObject(*font) };
     }
-    Ok(dialog.saved)
+    Ok(dialog.saved.get())
 }
