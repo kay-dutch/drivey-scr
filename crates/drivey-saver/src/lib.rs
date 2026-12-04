@@ -23,7 +23,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
-use drivey_core::camera::{Mount, ScreenRole};
+use drivey_core::camera::{Mount, Panorama, ScreenRole};
 use drivey_core::car::DrivingSide;
 use drivey_core::settings::{DEFAULT_LEVEL, LOOKS, RANDOM};
 use drivey_core::{Schedule, Settings, levels};
@@ -100,6 +100,34 @@ fn screen_roles(view: &NSView, mtm: MainThreadMarker) -> Option<(Vec<ScreenRole>
     let settings = Settings::load();
     let on: Vec<bool> = (0..screens.len()).map(|i| settings.monitor_on(i)).collect();
     Some((ScreenRole::assign(&on, primary), mine))
+}
+
+/// How the screens share the view when more than one shows the drive,
+/// from the shapes of the middle screen and its neighbours (see
+/// [`Panorama`]); `None` with one screen.
+fn panorama(mtm: MainThreadMarker) -> Option<Panorama> {
+    let screens = screens_left_to_right(mtm);
+    let primary = screens
+        .iter()
+        .position(|s| s.frame().origin.x == 0.0 && s.frame().origin.y == 0.0)
+        .unwrap_or(0);
+    let settings = Settings::load();
+    let on: Vec<bool> = (0..screens.len()).map(|i| settings.monitor_on(i)).collect();
+    let roles = ScreenRole::assign(&on, primary);
+    let aspect = |role: ScreenRole| {
+        roles.iter().position(|&r| r == role).map(|i| {
+            let size = screens[i].frame().size;
+            size.width / size.height.max(1.0)
+        })
+    };
+    let showing = roles.iter().filter(|&&r| r != ScreenRole::Blank).count();
+    (showing > 1).then(|| {
+        Panorama::new(
+            aspect(ScreenRole::Left),
+            aspect(ScreenRole::Middle).unwrap_or(16.0 / 9.0),
+            aspect(ScreenRole::Right),
+        )
+    })
 }
 
 /// What a view's screen shows (see [`screen_roles`]).
@@ -309,8 +337,8 @@ struct State {
     role: ScreenRole,
     /// The middle screen's mount, from the settings.
     middle: Mount,
-    /// Whether several screens form a panorama.
-    panorama: bool,
+    /// How several screens share the view; `None` with one.
+    panorama: Option<Panorama>,
     output: Output,
     renderer: Renderer,
     frames: u64,
@@ -384,7 +412,7 @@ impl State {
         view: &NSView,
         is_preview: bool,
         role: ScreenRole,
-        panorama: bool,
+        panorama: Option<Panorama>,
         size: (u32, u32),
     ) -> Result<State> {
         let drive = Drive::attach(is_preview)?;
@@ -398,7 +426,8 @@ impl State {
             height,
             is_preview,
             ?role,
-            panorama,
+            panorama_degrees = panorama.map(|p| p.span.to_degrees().round()),
+            fov_y_degrees = panorama.map(|p| p.fov_y.to_degrees().round()),
             ?middle,
             "saver view ready"
         );
@@ -451,9 +480,7 @@ impl State {
         let Some(show) = drive.show.as_ref() else {
             return false;
         };
-        let (w, h) = self.output.size();
-        let aspect = f64::from(w) / f64::from(h.max(1));
-        let Some(view) = self.role.view(self.middle, aspect, self.panorama) else {
+        let Some(view) = self.role.view(self.middle, self.panorama.as_ref()) else {
             return false;
         };
         let cars = show.loaded.car_instances(&view);
@@ -796,11 +823,7 @@ impl DriveyView {
             return;
         }
         let mtm = MainThreadMarker::from(self);
-        let panorama = !is_preview
-            && screen_roles(self, mtm).map_or_else(
-                || NSScreen::screens(mtm).len() > 1,
-                |(roles, _)| roles.iter().filter(|&&r| r != ScreenRole::Blank).count() > 1,
-            );
+        let panorama = if is_preview { None } else { panorama(mtm) };
         match State::new(self, is_preview, role, panorama, self.backing_size()) {
             Ok(state) => *self.ivars().state.borrow_mut() = Some(state),
             Err(e) => {

@@ -128,10 +128,13 @@ fn dump(cli: &Cli, settings: &Settings, loader: &Loader, path: &std::path::Path)
             "drove"
         );
     }
-    let (width, height) = cli.size;
     let gpu = render::Gpu::headless()?;
-    let mut renderer = render::Renderer::new(&gpu, render::DUMP_FORMAT, width, height);
     let scene = render::Scene::new(&gpu, &loaded.level, &loaded.models, &loaded.car_models);
+    if let Some(sizes) = &cli.dump_screens {
+        return dump_screens(cli, settings, &loaded, &gpu, &scene, sizes, path);
+    }
+    let (width, height) = cli.size;
+    let mut renderer = render::Renderer::new(&gpu, render::DUMP_FORMAT, width, height);
     let started = Instant::now();
     let view = drivey_core::camera::View::plain(settings.camera);
     let cars = loaded.car_instances(&view);
@@ -183,6 +186,71 @@ fn dump(cli: &Cli, settings: &Settings, loader: &Loader, path: &std::path::Path)
         camera = ?settings.camera,
         ms = format_args!("{ms:.1}"),
         "wrote dump"
+    );
+    Ok(())
+}
+
+/// `--dump-screens`: the left, middle and right screens of a panorama of
+/// screens of `sizes`, side by side in one picture (bottoms aligned, the
+/// gap above a shorter screen black).
+fn dump_screens(
+    cli: &Cli,
+    settings: &Settings,
+    loaded: &drivey_gpu::Loaded,
+    gpu: &render::Gpu,
+    scene: &render::Scene,
+    sizes: &[(u32, u32)],
+    path: &std::path::Path,
+) -> Result<()> {
+    use drivey_core::camera::{Panorama, ScreenRole};
+    if sizes.len() != 3 {
+        anyhow::bail!("--dump-screens wants three sizes (left, middle, right)");
+    }
+    let aspect = |(w, h): (u32, u32)| f64::from(w) / f64::from(h);
+    let panorama = Panorama::new(
+        Some(aspect(sizes[0])),
+        aspect(sizes[1]),
+        Some(aspect(sizes[2])),
+    );
+    let width: u32 = sizes.iter().map(|s| s.0).sum();
+    let height = sizes.iter().map(|s| s.1).max().unwrap_or(1);
+    let mut picture = vec![0u8; (width * height * 4) as usize];
+    let mut x0 = 0;
+    for (&(w, h), role) in
+        sizes
+            .iter()
+            .zip([ScreenRole::Left, ScreenRole::Middle, ScreenRole::Right])
+    {
+        let Some(view) = role.view(settings.camera, Some(&panorama)) else {
+            continue;
+        };
+        let cars = loaded.car_instances(&view);
+        let frame = render::Frame {
+            pose: loaded.pose(),
+            view,
+            fade: 0.0,
+            time: cli.seconds as f32,
+            cars: &cars,
+            dashboard: loaded.dashboard_matrices(&view),
+            cockpit: loaded.cockpit_visible(&view),
+            look: loaded.look,
+        };
+        let mut renderer = render::Renderer::new(gpu, render::DUMP_FORMAT, w, h);
+        let rgba = render::render_to_rgba(gpu, &mut renderer, scene, &frame)?;
+        for (y, row) in rgba.chunks_exact((w * 4) as usize).enumerate() {
+            let at = (((height - h) as usize + y) * width as usize + x0 as usize) * 4;
+            picture[at..at + row.len()].copy_from_slice(row);
+        }
+        x0 += w;
+    }
+    drivey_gpu::write_png(path, &picture, width, height)?;
+    tracing::info!(
+        path = %path.display(),
+        width,
+        height,
+        span_degrees = format_args!("{:.1}", panorama.span.to_degrees()),
+        fov_y_degrees = format_args!("{:.1}", panorama.fov_y.to_degrees()),
+        "wrote panorama dump"
     );
     Ok(())
 }

@@ -178,6 +178,12 @@ pub struct Cli {
     #[arg(long, default_value = "1280x720", value_parser = parse_size)]
     pub size: (u32, u32),
 
+    /// With --dump: three screens instead of one, left, middle and right,
+    /// each WIDTHxHEIGHT (e.g. 640x360,1280x360,640x360), rendered as a
+    /// panorama shows them and put side by side in one picture.
+    #[arg(long, value_delimiter = ',', value_parser = parse_size)]
+    pub dump_screens: Option<Vec<(u32, u32)>>,
+
     /// Random seed for roads, cityscapes, clouds and the level order
     /// (default: from the clock).
     #[arg(long)]

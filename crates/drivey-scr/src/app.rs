@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use drivey_core::Schedule;
-use drivey_core::camera::{Mount, ScreenRole};
+use drivey_core::camera::{Mount, Panorama, ScreenRole};
 use winit::application::ApplicationHandler;
 use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, KeyEvent, WindowEvent};
@@ -202,14 +202,28 @@ impl App {
         self.options.mode == Mode::Saver
     }
 
-    /// Whether more than one screen shows the drive (then the views are
-    /// level and turned to meet at the edges).
-    fn panorama(&self) -> bool {
-        self.screens
+    /// How the screens share the view when more than one shows the drive
+    /// (then the views are level and turned to meet at the edges), from
+    /// the shapes of the middle screen and its neighbours.
+    fn panorama(&self) -> Option<Panorama> {
+        let showing = self
+            .screens
             .iter()
             .filter(|s| s.role != ScreenRole::Blank)
-            .count()
-            > 1
+            .count();
+        let aspect = |role: ScreenRole| {
+            self.screens
+                .iter()
+                .find(|s| s.role == role)
+                .map(|s| f64::from(s.config.width) / f64::from(s.config.height.max(1)))
+        };
+        (showing > 1).then(|| {
+            Panorama::new(
+                aspect(ScreenRole::Left),
+                aspect(ScreenRole::Middle).unwrap_or(16.0 / 9.0),
+                aspect(ScreenRole::Right),
+            )
+        })
     }
 
     fn index_of(&self, id: WindowId) -> Option<usize> {
@@ -722,8 +736,7 @@ impl App {
         let t2 = Instant::now();
         let target = frame.texture.create_view(&Default::default());
         let show = self.drive.as_ref().and_then(|d| d.show.as_ref());
-        let aspect = f64::from(screen.config.width) / f64::from(screen.config.height.max(1));
-        match (show, screen.role.view(middle, aspect, panorama)) {
+        match (show, screen.role.view(middle, panorama.as_ref())) {
             (Some(show), Some(view)) => {
                 let cars = show.loaded.car_instances(&view);
                 let frame = Frame {
@@ -791,8 +804,7 @@ impl App {
         let panorama = self.panorama();
         for (i, screen) in self.screens.iter().enumerate() {
             let (w, h) = (screen.config.width, screen.config.height);
-            let aspect = f64::from(w) / f64::from(h.max(1));
-            let Some(view) = screen.role.view(self.options.mount, aspect, panorama) else {
+            let Some(view) = screen.role.view(self.options.mount, panorama.as_ref()) else {
                 continue;
             };
             let path = format!("drivey-{}.png", i + 1);

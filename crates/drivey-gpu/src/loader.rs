@@ -246,6 +246,7 @@ mod tests {
             mount: Mount::Driver,
             yaw: 1.0,
             level: true,
+            fov_y: 1.0,
         };
         assert!(loaded.dashboard_matrices(&side).is_none());
         assert!(loader.load("nope", 1).is_err());

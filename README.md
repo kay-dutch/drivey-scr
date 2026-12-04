@@ -115,9 +115,12 @@ far; the others are a few hundred thousand triangles.
 
 <img src="docs/pipeline.jpg" alt="The rendering pipeline: a 30 Hz timer on an idle-priority thread, about a tenth of one CPU core per screen, and the GPU doing the rest" width="820">
 
-**Several monitors?** Yes. The main one looks ahead; the ones to its left and
-right are turned by exactly their field of view, so the three make one
-seamless picture. Any further monitors stay black. The Screens checkboxes
+**Several monitors?** Yes. The main one looks ahead and the ones to its left
+and right continue the view, as if the monitors stood round you like a
+cockpit: lines meet at the seams, also between monitors of different
+widths, and the three together span at most 200°, so the view never wraps
+round behind the car (with three screens the middle one sees a narrower,
+closer view than a single screen does). Any further monitors stay black. The Screens checkboxes
 in the settings take monitors out of the saver altogether: on Windows the
 desktop stays visible and usable on them.
 

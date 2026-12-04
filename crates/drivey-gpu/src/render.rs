@@ -914,13 +914,18 @@ impl Renderer {
         self.ids = None;
     }
 
-    fn uniforms(&self, model_view: DMat4, scene: &Scene, fade: f32, time: f32) -> Uniforms {
+    fn uniforms(&self, model_view: DMat4, scene: &Scene, frame: &Frame<'_>) -> Uniforms {
         let aspect = f64::from(self.width) / f64::from(self.height);
+        let (fov_y, fade, time) = (frame.view.fov_y, frame.fade, frame.time);
         let v4 = |c: [f32; 3]| [c[0], c[1], c[2], 1.0];
         Uniforms {
             model_view: model_view.as_mat4().to_cols_array_2d(),
-            projection: camera::projection(aspect).as_mat4().to_cols_array_2d(),
-            gl_projection: camera::gl_projection(aspect).as_mat4().to_cols_array_2d(),
+            projection: camera::projection(fov_y, aspect)
+                .as_mat4()
+                .to_cols_array_2d(),
+            gl_projection: camera::gl_projection(fov_y, aspect)
+                .as_mat4()
+                .to_cols_array_2d(),
             resolution: [self.width as f32, self.height as f32, 0.0, 0.0],
             params: [
                 0.0,
@@ -971,12 +976,11 @@ impl Renderer {
         target: &wgpu::TextureView,
     ) {
         let matrix = camera::view_matrix(&frame.pose, &frame.view);
-        let world = self.uniforms(matrix, scene, frame.fade, frame.time);
+        let world = self.uniforms(matrix, scene, frame);
         let sky = self.uniforms(
             matrix * camera::sky_model(&frame.pose, &frame.view),
             scene,
-            frame.fade,
-            frame.time,
+            frame,
         );
         self.uniforms.staging.clear();
         let world = self.uniforms.push(&world);
@@ -985,7 +989,7 @@ impl Renderer {
             .cars
             .iter()
             .map(|car| {
-                let u = self.uniforms(matrix * car_model(&car.pose), scene, frame.fade, frame.time);
+                let u = self.uniforms(matrix * car_model(&car.pose), scene, frame);
                 self.uniforms.push(&u)
             })
             .collect();
@@ -995,18 +999,19 @@ impl Renderer {
             .flatten()
             .map(|m| {
                 // Camera space already: the model-view is the part matrix.
-                let u = self.uniforms(*m, scene, frame.fade, frame.time);
+                let u = self.uniforms(*m, scene, frame);
                 self.uniforms.push(&u)
             })
             .collect();
         // The console is in camera space, at the distance where its units
-        // (half the screen height) fill the screen: a 90° vertical field
-        // of view shows ±d at distance d.
+        // (half the screen height) fill the screen: a vertical field of
+        // view `f` shows ±d·tan(f/2) at distance d.
         let cockpit = (frame.cockpit && scene.cockpit.is_some()).then(|| {
             const D: f64 = 0.2;
+            let fill = D * (frame.view.fov_y / 2.0).tan();
             let m = DMat4::from_translation(glam::DVec3::new(0.0, 0.0, -D))
-                * DMat4::from_scale(glam::DVec3::splat(D));
-            let u = self.uniforms(m, scene, frame.fade, frame.time);
+                * DMat4::from_scale(glam::DVec3::new(fill, fill, D));
+            let u = self.uniforms(m, scene, frame);
             self.uniforms.push(&u)
         });
         let at = Offsets {
