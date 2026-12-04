@@ -27,7 +27,8 @@ struct VertexIn {
     // shade, alpha, (bulge + 1) / 2, cockpit light number / 255 (0 = none):
     // bytes read as 0..1.
     @location(1) packed: vec4<f32>,
-    @location(2) fade: f32,
+    // The fade as 16-bit float bits, the piece's id (the blueprint look).
+    @location(2) extra: vec2<u32>,
 };
 
 struct VertexOut {
@@ -36,6 +37,7 @@ struct VertexOut {
     @location(1) alpha: f32,
     // 0..1 toward the cockpit's amber flash colour.
     @location(2) flash: f32,
+    @location(3) @interpolate(flat) id: u32,
 };
 
 // The cockpit light's glow: a warm amber, kept low.
@@ -66,8 +68,10 @@ fn vs_main(v: VertexIn) -> VertexOut {
         let lit = 16.0 + 14.0 * fract(sin(cycle * 12.9898 + light * 78.233) * 43758.5453);
         flash = smoothstep(0.0, 4.0, k) * (1.0 - smoothstep(4.0 + lit, 8.0 + lit, k));
     }
-    out.shade = clamp(shade - v.fade * screen_z / u.resolution.y, 0.0, 1.0);
+    let fade = unpack2x16float(v.extra.x).x;
+    out.shade = clamp(shade - fade * screen_z / u.resolution.y, 0.0, 1.0);
     out.alpha = v.packed.y;
+    out.id = v.extra.y;
     out.flash = flash * FLASH_STRENGTH;
     // About a pixel up or down, to hide cracks between caps and walls.
     let bulge = v.packed.z * 2.0 - 1.0;
@@ -242,4 +246,65 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     }
     color = mix(color, FLASH_COLOR, in.flash);
     return vec4<f32>(mix(color, u.background.rgb, u.params.z), in.alpha);
+}
+
+// The blueprint look (Drivey.js's wireframe effect).  First every solid
+// piece writes its id, see-through ones nothing; then a full-screen pass
+// draws a pale line wherever a pixel's id differs from a neighbour's
+// (Drivey.js runs a Sobel filter over flat id colours and keeps every
+// edge it finds), on Prussian blue.
+
+@fragment
+fn fs_id(in: VertexOut) -> @location(0) u32 {
+    if in.alpha < 0.01 {
+        discard;
+    }
+    return in.id;
+}
+
+// Stars are round pieces of their own; the jets are left out.
+const STAR_IDS: u32 = 64000u;
+
+@fragment
+fn fs_star_id(in: StarOut) -> @location(0) u32 {
+    if length(in.local) > 0.9 {
+        discard;
+    }
+    return STAR_IDS + u32(abs(in.seed) * 1000.0) % 1000u;
+}
+
+@group(1) @binding(0) var solid_ids: texture_2d<u32>;
+@group(1) @binding(1) var glass_ids: texture_2d<u32>;
+
+// Whether any of the 3×3 pixels around `here` has another id in `ids`.
+fn id_edge(ids: texture_2d<u32>, here: vec2<i32>, size: vec2<i32>) -> bool {
+    let id = textureLoad(ids, here, 0).r;
+    for (var dy = -1; dy <= 1; dy++) {
+        for (var dx = -1; dx <= 1; dx++) {
+            let p = clamp(here + vec2<i32>(dx, dy), vec2<i32>(0, 0), size);
+            if textureLoad(ids, p, 0).r != id {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+const PRUSSIAN_BLUE: vec3<f32> = vec3<f32>(0.1, 0.15, 0.7);
+const LINE: vec3<f32> = vec3<f32>(0.9, 0.9, 1.0);
+
+@vertex
+fn vs_full(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {
+    // One triangle covering the screen.
+    let p = vec2<f32>(f32((index << 1u) & 2u), f32(index & 2u));
+    return vec4<f32>(p * 2.0 - 1.0, 0.0, 1.0);
+}
+
+@fragment
+fn fs_blueprint(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
+    let size = vec2<i32>(textureDimensions(solid_ids)) - vec2<i32>(1, 1);
+    let here = vec2<i32>(at.xy);
+    let edge = select(0.0, 1.0, id_edge(solid_ids, here, size) || id_edge(glass_ids, here, size));
+    let color = mix(PRUSSIAN_BLUE, LINE, edge);
+    return vec4<f32>(mix(color, PRUSSIAN_BLUE, u.params.z), 1.0);
 }

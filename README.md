@@ -81,6 +81,8 @@ screen saver control panel open the same dialog:
   screens always continue the view sideways.
 - **Dashboard**: the original's gauges and steering wheel in the driver's
   view; in the Star Gate, a starship cockpit instead. Off by default.
+- **Look**: the usual dusk, or Blueprint: every piece outlined in pale
+  lines on Prussian blue, after Drivey.js's wireframe mode.
 - **Screens**: one checkbox per monitor, left to right. Untick the ones
   you want to keep using: on Windows the saver leaves them uncovered and
   the mouse works there without ending it; on macOS, where the system

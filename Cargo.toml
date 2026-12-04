@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/drivey-core", "crates/drivey-gpu", "crates/drivey-scr", "crates/drivey-saver"]
 
 [workspace.package]
-version = "0.2.6"
+version = "0.2.7"
 edition = "2024"
 license = "GPL-3.0-or-later"
 repository = "https://github.com/kay-dutch/drivey-scr"
@@ -22,6 +22,7 @@ wgpu = "30"
 winit = "0.30"
 pollster = "1"
 bytemuck = { version = "1", features = ["derive"] }
+half = "2"
 raw-window-handle = "0.6"
 image = { version = "0.25", default-features = false, features = ["png"] }
 serde = { version = "1", features = ["derive"] }

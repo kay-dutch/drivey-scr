@@ -12,6 +12,7 @@ glam.workspace = true
 wgpu.workspace = true
 pollster.workspace = true
 bytemuck.workspace = true
+half.workspace = true
 anyhow.workspace = true
 fastrand.workspace = true
 image.workspace = true

@@ -171,6 +171,7 @@ fn dump(cli: &Cli, settings: &Settings, loader: &Loader, path: &std::path::Path)
         cars: &cars,
         dashboard: loaded.dashboard_matrices(&view),
         cockpit: loaded.cockpit_visible(&view),
+        look: loaded.look,
     };
     let rgba = render::render_to_rgba(&gpu, &mut renderer, &scene, &frame)?;
     let ms = started.elapsed().as_secs_f64() * 1000.0;
@@ -222,6 +223,7 @@ fn main() -> Result<()> {
         speed_mph: settings.speed,
         cars: settings.cars,
         dashboard: settings.dashboard,
+        look: settings.look,
     };
     match mode {
         Mode::Configure { parent } => {

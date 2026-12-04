@@ -32,6 +32,9 @@ pub struct Vertex {
     /// a cockpit light the shader lights up now and then (see
     /// [`crate::cockpit`]).
     pub blink: f32,
+    /// Which modelled piece this is (0 = none): the blueprint look outlines
+    /// each piece where it meets another or the background.
+    pub id: u32,
 }
 
 /// What a [`Star`] looks like.
@@ -89,6 +92,13 @@ impl MeshData {
     /// Whether there is nothing to draw.
     pub fn is_empty(&self) -> bool {
         self.vertices.is_empty()
+    }
+
+    /// Mark every vertex as part of piece `id` (see [`Vertex::id`]).
+    pub fn set_id(&mut self, id: u32) {
+        for v in &mut self.vertices {
+            v.id = id;
+        }
     }
 
     /// Append another mesh.
@@ -240,6 +250,7 @@ pub fn extrude(groups: &[Vec<Polygon>], height: f64, shading: Shading) -> MeshDa
         fade: shading.fade as f32,
         bulge,
         blink: 0.0,
+        id: 0,
     };
     let mut vertices = Vec::new();
     for group in groups {
@@ -307,6 +318,7 @@ pub fn extrude_strips(strips: &[Strip], height: f64, shading: Shading) -> MeshDa
         fade: shading.fade as f32,
         bulge: if up { 1.0 } else { -1.0 },
         blink: 0.0,
+        id: 0,
     };
     // Two triangles over a quad a-b-c-d (in order around it).
     let quad = |v: &mut Vec<Vertex>, a: Vertex, b: Vertex, c: Vertex, d: Vertex| {
@@ -378,6 +390,7 @@ pub fn sky_dome(sky_low: f64, sky_high: f64) -> MeshData {
             fade: 0.0,
             bulge: 0.0,
             blink: 0.0,
+            id: 0,
         };
         (at(-HALF_LENGTH), at(HALF_LENGTH))
     };

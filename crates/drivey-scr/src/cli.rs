@@ -6,7 +6,7 @@ use std::time::Duration;
 use clap::{Parser, ValueEnum};
 use drivey_core::camera::Mount;
 use drivey_core::car::DrivingSide;
-use drivey_core::settings::Settings;
+use drivey_core::settings::{Look, Settings};
 
 /// Which camera mount to render from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -25,6 +25,24 @@ impl From<CameraArg> for Mount {
             CameraArg::Driver => Mount::Driver,
             CameraArg::Hood => Mount::Hood,
             CameraArg::Chase => Mount::Chase,
+        }
+    }
+}
+
+/// How the drive is drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum LookArg {
+    /// The duotone silhouettes.
+    Normal,
+    /// Pale outlines on Prussian blue.
+    Blueprint,
+}
+
+impl From<LookArg> for Look {
+    fn from(l: LookArg) -> Look {
+        match l {
+            LookArg::Normal => Look::Normal,
+            LookArg::Blueprint => Look::Blueprint,
         }
     }
 }
@@ -135,6 +153,10 @@ pub struct Cli {
     /// setting, default false).
     #[arg(long, value_name = "BOOL")]
     pub dashboard: Option<bool>,
+
+    /// How the drive is drawn (saved setting, default normal).
+    #[arg(long, value_enum)]
+    pub look: Option<LookArg>,
 
     /// Frames per second to aim for, 0 = every vsync (saved setting,
     /// default 30).
@@ -258,6 +280,9 @@ impl Cli {
         }
         if let Some(dashboard) = self.dashboard {
             s.dashboard = dashboard;
+        }
+        if let Some(look) = self.look {
+            s.look = look.into();
         }
         if let Some(fps) = self.fps {
             s.fps = fps;
@@ -388,6 +413,8 @@ mod tests {
             "16",
             "--dashboard",
             "false",
+            "--look",
+            "blueprint",
         ]);
         let s = cli.settings(Settings::default());
         assert_eq!(s.level, "Tunnel");
@@ -397,6 +424,7 @@ mod tests {
         assert_eq!(s.speed, 65.0);
         assert_eq!(s.cars, 16);
         assert!(!s.dashboard);
+        assert_eq!(s.look, Look::Blueprint);
         let cli = Cli::parse_from(["drivey-scr", "--monitors", "off,off"]);
         assert_eq!(
             cli.settings(Settings::default()).monitors,

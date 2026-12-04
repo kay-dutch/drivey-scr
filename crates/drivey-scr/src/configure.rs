@@ -8,7 +8,7 @@ use anyhow::Result;
 use drivey_core::camera::Mount;
 use drivey_core::car::DrivingSide;
 use drivey_core::levels;
-use drivey_core::settings::{CARS_CHOICES, RANDOM, SPEED_CHOICES, Settings};
+use drivey_core::settings::{CARS_CHOICES, LOOKS, RANDOM, SPEED_CHOICES, Settings};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
     CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, COLOR_BTNFACE, CreateFontW, DEFAULT_CHARSET,
@@ -54,6 +54,7 @@ const ID_SIDE: u16 = 104;
 const ID_CAMERA: u16 = 105;
 const ID_DASHBOARD: u16 = 106;
 const ID_LINK: u16 = 107;
+const ID_LOOK: u16 = 108;
 /// The screen checkboxes: `ID_SCREEN + index`.
 const ID_SCREEN: u16 = 200;
 
@@ -155,6 +156,7 @@ struct Dialog {
     side: HWND,
     camera: HWND,
     dashboard: HWND,
+    look: HWND,
     /// One checkbox per screen, left to right.
     screens: Vec<HWND>,
     link: HWND,
@@ -190,6 +192,7 @@ impl Dialog {
         // SAFETY: a live checkbox of this dialog.
         s.dashboard =
             unsafe { SendMessageW(self.dashboard, BM_GETCHECK, 0, 0) } as usize == CHECKED;
+        s.look = LOOKS.get(pick(self.look)).copied().unwrap_or_default();
         s.monitors = self.screens_on();
         s.normalized()
     }
@@ -425,7 +428,7 @@ pub fn run(parent: Option<isize>) -> Result<bool> {
     const ROW: i32 = 34;
     let control_x = MARGIN + LABEL_W + 4;
     let control_w = WIDTH - MARGIN - control_x;
-    let rows = 7;
+    let rows = 8;
     let all = monitors();
     let screen_rows = (all.len() as i32 - 1) / 4;
     let height = 48 + rows * ROW + 22 * screen_rows + 30 + 44 + 28;
@@ -612,6 +615,14 @@ pub fn run(parent: Option<isize>) -> Result<bool> {
     // SAFETY: a live checkbox.
     unsafe { SendMessageW(dashboard, BM_SETCHECK, usize::from(settings.dashboard), 0) };
     y += 30;
+    label("Look", y);
+    let look_items: Vec<String> = ["Normal", "Blueprint"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    let look_selected = LOOKS.iter().position(|l| *l == settings.look).unwrap_or(0);
+    let look = combo(ID_LOOK, y, &look_items, look_selected);
+    y += ROW;
     label("Screens", y);
     // One checkbox per screen, left to right, the primary marked; four
     // to a row.
@@ -686,6 +697,7 @@ pub fn run(parent: Option<isize>) -> Result<bool> {
         side,
         camera,
         dashboard,
+        look,
         screens,
         link,
         fonts: vec![normal, bold, small],

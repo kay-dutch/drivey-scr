@@ -73,6 +73,7 @@ impl Builder {
             fade: 0.0,
             bulge: 0.0,
             blink,
+            id: 0,
         };
         for i in 1..points.len().saturating_sub(1) {
             self.vertices

@@ -8,6 +8,7 @@ use drivey_core::camera::{Mount, View};
 use drivey_core::car::DrivingSide;
 use drivey_core::cargen::{CarModel, build_car};
 use drivey_core::dashboard::{Dashboard, PARTS};
+use drivey_core::settings::Look;
 use drivey_core::{Level, Models, Sim, levels};
 use glam::DMat4;
 
@@ -29,6 +30,8 @@ pub struct Loaded {
     pub dashboard: Dashboard,
     /// Whether the dashboard is shown at all.
     pub show_dashboard: bool,
+    /// How the drive is drawn.
+    pub look: Look,
     side: DrivingSide,
 }
 
@@ -124,6 +127,8 @@ pub struct Loader {
     pub cars: u32,
     /// Show the dashboard in the driver's view.
     pub dashboard: bool,
+    /// How the drive is drawn.
+    pub look: Look,
 }
 
 impl Loader {
@@ -201,6 +206,7 @@ impl Loader {
             car_models,
             dashboard: Dashboard::new(self.side),
             show_dashboard: self.dashboard,
+            look: self.look,
             side: self.side,
         })
     }
@@ -218,6 +224,7 @@ mod tests {
             speed_mph: 70.0,
             cars: 3,
             dashboard: true,
+            look: Look::Normal,
         };
         let loaded = loader.load("tunnel", 1).unwrap();
         assert_eq!(loaded.level.name, "The Tunnel");
@@ -250,6 +257,7 @@ mod tests {
             speed_mph: 70.0,
             cars: 0,
             dashboard: false,
+            look: Look::Normal,
         };
         assert!((loaded.sim.cruise_speed - 31.29).abs() < 0.01);
         assert_eq!(dir.load("Overpass", 1).unwrap().level.name, "Overpass");

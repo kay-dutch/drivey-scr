@@ -33,6 +33,21 @@ pub const RANDOM: &str = "random";
 /// random.
 pub const DEFAULT_LEVEL: &str = "IndustrialZone";
 
+/// How the drive is drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Look {
+    /// The duotone silhouettes.
+    #[default]
+    Normal,
+    /// Pale outlines of every piece on Prussian blue, no sky (Drivey.js's
+    /// wireframe effect).
+    Blueprint,
+}
+
+/// The looks in dialog order.
+pub const LOOKS: [Look; 2] = [Look::Normal, Look::Blueprint];
+
 /// Everything the settings dialog edits.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -56,6 +71,8 @@ pub struct Settings {
     /// The dashboard in the driver's view (off: the owner finds it
     /// distracting).
     pub dashboard: bool,
+    /// How the drive is drawn.
+    pub look: Look,
     /// Frames per second to aim for (0 = every vsync). 30 keeps the CPU
     /// cost of presenting down; the macOS bundle runs at 30 anyway.
     pub fps: u32,
@@ -77,6 +94,7 @@ impl Default for Settings {
             speed: 70.0,
             cars: 8,
             dashboard: false,
+            look: Look::Normal,
             fps: 30,
             monitors: Vec::new(),
         }
@@ -284,6 +302,7 @@ impl Settings {
              #   speed     cruise speed in mph on the usual levels\n\
              #   cars      other cars on the road\n\
              #   dashboard true or false\n\
+             #   look      \"normal\" or \"blueprint\"\n\
              #   fps       frames per second (0 = every vsync)\n\
              #   monitors  [true, false, ...] per screen left to right (missing = on)\n\n{body}"
         ))
@@ -339,6 +358,10 @@ mod tests {
         assert_eq!(Settings::parse(&r.to_toml().unwrap()).unwrap(), r);
         assert_eq!(Settings::parse("").unwrap(), Settings::default());
         assert!(Settings::parse("side = \"middle\"").is_err());
+        assert_eq!(
+            Settings::parse("look = \"blueprint\"").unwrap().look,
+            Look::Blueprint
+        );
     }
 
     #[test]
@@ -392,6 +415,7 @@ mod tests {
         assert_eq!(d.speed, 70.0);
         assert_eq!(d.cars, 8);
         assert!(!d.dashboard);
+        assert_eq!(d.look, Look::Normal);
         assert_eq!(d.fps, 30);
         assert!(d.monitors.is_empty());
         let dir = std::env::temp_dir().join(format!("drivey-settings-test-{}", std::process::id()));

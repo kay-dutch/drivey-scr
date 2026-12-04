@@ -16,6 +16,8 @@
 
 #![cfg(target_os = "macos")]
 
+mod surface;
+
 use std::cell::{Cell, RefCell};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -23,7 +25,7 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 use drivey_core::camera::{Mount, ScreenRole};
 use drivey_core::car::DrivingSide;
-use drivey_core::settings::{DEFAULT_LEVEL, RANDOM};
+use drivey_core::settings::{DEFAULT_LEVEL, LOOKS, RANDOM};
 use drivey_core::{Schedule, Settings, levels};
 use drivey_gpu::{DUMP_FORMAT, Frame, Gpu, Loaded, Loader, Offscreen, Renderer, Scene};
 use objc2::rc::{Allocated, Retained};
@@ -153,6 +155,7 @@ impl Drive {
             speed_mph = settings.speed,
             cars = settings.cars,
             dashboard = settings.dashboard,
+            look = ?settings.look,
             fps = settings.fps,
             monitors = ?settings.monitors,
             is_preview,
@@ -177,6 +180,7 @@ impl Drive {
             speed_mph: settings.speed,
             cars: settings.cars,
             dashboard: settings.dashboard,
+            look: settings.look,
         };
         let mut drive = Drive {
             settings,
@@ -307,10 +311,11 @@ struct State {
     middle: Mount,
     /// Whether several screens form a panorama.
     panorama: bool,
-    target: Offscreen,
+    output: Output,
     renderer: Renderer,
     frames: u64,
-    /// The last frame, tightly packed RGBA8, for `drawRect:`.
+    /// The last frame, tightly packed RGBA8, for `drawRect:` (the bitmap
+    /// output only).
     rgba: Vec<u8>,
     /// Whether `drawRect:` has shown the frame in `rgba`.  When the host
     /// drives drawing itself (macOS 10.15+ calls `drawRect:` on its own
@@ -319,6 +324,49 @@ struct State {
     /// `DRIVEY_SAVER_SNAPSHOT=file.png`: write a frame there after a
     /// second, for the test host.
     snapshot: Option<std::path::PathBuf>,
+}
+
+/// Where a view's frames go.
+#[derive(Debug)]
+enum Output {
+    /// Straight to the screen as IOSurfaces on a layer.
+    Layer(surface::SurfaceChain),
+    /// Read back into `State::rgba` and drawn by `drawRect:`, the way it
+    /// worked first; the fallback, and `DRIVEY_SAVER_FRAMES=bitmap`.
+    Bitmap(Offscreen),
+}
+
+impl Output {
+    /// For `view`'s frames of `size` pixels: IOSurfaces unless they cannot
+    /// be made or the bitmap path is asked for.
+    fn new(gpu: &Gpu, view: &NSView, size: (u32, u32)) -> Output {
+        let bitmap = std::env::var("DRIVEY_SAVER_FRAMES").is_ok_and(|v| v == "bitmap");
+        if !bitmap {
+            match surface::SurfaceChain::new(gpu, view, size) {
+                Ok(chain) => return Output::Layer(chain),
+                Err(e) => tracing::warn!(
+                    error = format_args!("{e:#}"),
+                    "no IOSurface frames; drawing bitmaps instead"
+                ),
+            }
+        }
+        Output::Bitmap(Offscreen::new(gpu, size.0, size.1))
+    }
+
+    fn size(&self) -> (u32, u32) {
+        match self {
+            Output::Layer(chain) => chain.size(),
+            Output::Bitmap(target) => target.size(),
+        }
+    }
+
+    /// The texture format the renderer must draw in.
+    fn format(&self) -> wgpu::TextureFormat {
+        match self {
+            Output::Layer(_) => surface::FORMAT,
+            Output::Bitmap(_) => DUMP_FORMAT,
+        }
+    }
 }
 
 impl Drop for State {
@@ -332,13 +380,19 @@ impl Drop for State {
 }
 
 impl State {
-    fn new(is_preview: bool, role: ScreenRole, panorama: bool, size: (u32, u32)) -> Result<State> {
+    fn new(
+        view: &NSView,
+        is_preview: bool,
+        role: ScreenRole,
+        panorama: bool,
+        size: (u32, u32),
+    ) -> Result<State> {
         let drive = Drive::attach(is_preview)?;
         let middle = drive.lock().map(|d| d.settings.camera).unwrap_or_default();
         let gpu = gpu()?;
-        let target = Offscreen::new(&gpu, size.0, size.1);
-        let (width, height) = target.size();
-        let renderer = Renderer::new(&gpu, DUMP_FORMAT, width, height);
+        let output = Output::new(&gpu, view, size);
+        let (width, height) = output.size();
+        let renderer = Renderer::new(&gpu, output.format(), width, height);
         tracing::info!(
             width,
             height,
@@ -355,7 +409,7 @@ impl State {
             role,
             middle,
             panorama,
-            target,
+            output,
             renderer,
             frames: 0,
             rgba: Vec::new(),
@@ -365,15 +419,27 @@ impl State {
     }
 
     fn resize(&mut self, size: (u32, u32)) {
-        if size.0 == 0 || size.1 == 0 || size == self.target.size() {
+        if size.0 == 0 || size.1 == 0 || size == self.output.size() {
             return;
         }
-        self.target = Offscreen::new(&self.gpu, size.0, size.1);
+        match &mut self.output {
+            Output::Layer(chain) => {
+                if let Err(e) = chain.resize(&self.gpu, size) {
+                    tracing::error!(
+                        error = format_args!("{e:#}"),
+                        "could not resize the surfaces"
+                    );
+                    return;
+                }
+            }
+            Output::Bitmap(target) => *target = Offscreen::new(&self.gpu, size.0, size.1),
+        }
         self.renderer.resize(&self.gpu, size.0, size.1);
         tracing::info!(width = size.0, height = size.1, "resized");
     }
 
-    /// Render the next frame into `rgba`.  Returns whether there is one.
+    /// Render the next frame: onto the screen, or into `rgba` for
+    /// `drawRect:`.  Returns whether there is one.
     fn frame(&mut self) -> bool {
         let Ok(mut drive) = self.drive.lock() else {
             return false;
@@ -385,7 +451,7 @@ impl State {
         let Some(show) = drive.show.as_ref() else {
             return false;
         };
-        let (w, h) = self.target.size();
+        let (w, h) = self.output.size();
         let aspect = f64::from(w) / f64::from(h.max(1));
         let Some(view) = self.role.view(self.middle, aspect, self.panorama) else {
             return false;
@@ -399,14 +465,23 @@ impl State {
             cars: &cars,
             dashboard: show.loaded.dashboard_matrices(&view),
             cockpit: show.loaded.cockpit_visible(&view),
+            look: show.loaded.look,
         };
-        if let Err(e) = self.target.render_into(
-            &self.gpu,
-            &mut self.renderer,
-            &show.scene,
-            &frame,
-            &mut self.rgba,
-        ) {
+        let rendered = match &mut self.output {
+            Output::Layer(chain) => {
+                self.renderer
+                    .render(&self.gpu, &show.scene, &frame, chain.target());
+                chain.present(&self.gpu)
+            }
+            Output::Bitmap(target) => target.render_into(
+                &self.gpu,
+                &mut self.renderer,
+                &show.scene,
+                &frame,
+                &mut self.rgba,
+            ),
+        };
+        if let Err(e) = rendered {
             tracing::error!(error = format_args!("{e:#}"), "frame failed");
             return false;
         }
@@ -423,8 +498,12 @@ impl State {
         if self.frames == 30
             && let Some(path) = self.snapshot.take()
         {
-            let (w, h) = self.target.size();
-            match drivey_gpu::write_png(&path, &self.rgba, w, h) {
+            let (w, h) = self.output.size();
+            let rgba = match &self.output {
+                Output::Layer(chain) => chain.read_rgba(),
+                Output::Bitmap(_) => self.rgba.clone(),
+            };
+            match drivey_gpu::write_png(&path, &rgba, w, h) {
                 Ok(()) => tracing::info!(path = %path.display(), level, "saved snapshot"),
                 Err(e) => tracing::error!(error = format_args!("{e:#}"), "could not save snapshot"),
             }
@@ -595,13 +674,15 @@ define_class!(
         #[unsafe(method(animateOneFrame))]
         fn animate_one_frame(&self) {
             self.ensure_state();
-            let rendered = self
+            // Frames on the layer are on screen already; only bitmaps need
+            // `drawRect:`.
+            let redraw = self
                 .ivars()
                 .state
                 .borrow_mut()
                 .as_mut()
-                .is_some_and(State::frame);
-            if rendered {
+                .is_some_and(|state| state.frame() && matches!(state.output, Output::Bitmap(_)));
+            if redraw {
                 self.setNeedsDisplay(true);
             }
         }
@@ -646,7 +727,7 @@ define_class!(
             if state.frames <= 2 {
                 tracing::info!(frame = state.frames, "frame drawn in drawRect");
             }
-            let (w, h) = state.target.size();
+            let (w, h) = state.output.size();
             let rgba = &mut state.rgba;
             let mut planes: [*mut u8; 5] = [
                 rgba.as_mut_ptr(),
@@ -720,7 +801,7 @@ impl DriveyView {
                 || NSScreen::screens(mtm).len() > 1,
                 |(roles, _)| roles.iter().filter(|&&r| r != ScreenRole::Blank).count() > 1,
             );
-        match State::new(is_preview, role, panorama, self.backing_size()) {
+        match State::new(self, is_preview, role, panorama, self.backing_size()) {
             Ok(state) => *self.ivars().state.borrow_mut() = Some(state),
             Err(e) => {
                 tracing::error!(
@@ -839,6 +920,7 @@ struct SheetIvars {
     speed: Retained<NSPopUpButton>,
     cars: Retained<NSPopUpButton>,
     dashboard: Retained<NSButton>,
+    look: Retained<NSPopUpButton>,
     /// One per screen, left to right.
     screens: Vec<Retained<NSButton>>,
 }
@@ -870,6 +952,7 @@ define_class!(
                 side: SIDES.get(index(&iv.side)).copied().unwrap_or_default(),
                 camera: MOUNTS.get(index(&iv.camera)).copied().unwrap_or_default(),
                 dashboard: iv.dashboard.state() == NSControlStateValueOn,
+                look: LOOKS.get(index(&iv.look)).copied().unwrap_or_default(),
                 monitors: iv
                     .screens
                     .iter()
@@ -918,7 +1001,7 @@ const PATREON_URL: &str = "https://patreon.com/k_dutch";
 impl SettingsSheet {
     /// Build the sheet showing `settings`.
     fn new(settings: Settings, mtm: MainThreadMarker) -> Retained<Self> {
-        let (w, h) = (440.0, 460.0);
+        let (w, h) = (440.0, 500.0);
         // SAFETY: a plain titled panel; the style and backing values are
         // ordinary constants.
         let window = unsafe {
@@ -1063,6 +1146,16 @@ impl SettingsSheet {
         content.addSubview(&dashboard);
 
         y -= 40.0;
+        label("Look", 20.0, y + 3.0, 160.0);
+        let look = popup(
+            180.0,
+            y,
+            240.0,
+            &strings(&["Normal", "Blueprint"]),
+            LOOKS.iter().position(|&l| l == settings.look).unwrap_or(0) as isize,
+        );
+
+        y -= 40.0;
         label("Screens", 20.0, y + 3.0, 160.0);
         // One checkbox per screen, left to right as the desktop has them,
         // the primary marked; four to a row.
@@ -1111,6 +1204,7 @@ impl SettingsSheet {
             speed,
             cars,
             dashboard,
+            look,
             screens,
         });
         // SAFETY: NSObject's plain init.

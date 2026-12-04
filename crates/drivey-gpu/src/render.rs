@@ -2,12 +2,17 @@
 //! WGSL port of the Drivey silhouette shader, 4× MSAA, a reverse-z float
 //! depth buffer.  Draws a [`Scene`] from a camera [`Pose`] into any colour
 //! target: a window's surface or an offscreen texture for `--dump`.
+//!
+//! The blueprint look (Drivey.js's wireframe effect) draws each modelled
+//! piece's id flat into an integer texture instead, then outlines the
+//! pieces in a full-screen pass.
 
 use anyhow::{Context, Result, anyhow};
 use drivey_core::camera::{self, Pose, View};
 use drivey_core::cargen::CarModel;
 use drivey_core::dashboard::{DashboardModel, PARTS};
 use drivey_core::mesh::sky_dome;
+use drivey_core::settings::Look;
 use drivey_core::{Level, MeshData, Models, Vertex};
 use glam::DMat4;
 use wgpu::util::DeviceExt;
@@ -220,21 +225,38 @@ struct Uniforms {
     background: [f32; 4],
 }
 
-/// A vertex as uploaded: the position, then shade, alpha and bulge as
-/// bytes (the shader reads them as 0..1, bulge mapped back to −1..1),
-/// then the fade.  20 bytes instead of 28: the Star Gate streams 11
-/// million of them a frame.
+/// A vertex as uploaded: the position, then shade, alpha, bulge and
+/// blink as bytes (the shader reads them as 0..1, bulge mapped back to
+/// −1..1), then the fade as a 16-bit float and the piece's id.  20 bytes
+/// instead of 32: the Star Gate streams 11 million of them a frame.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct GpuVertex {
     pos: [f32; 3],
     packed: [u8; 4],
-    fade: f32,
+    /// Fade (`f16` bits), piece id.
+    extra: [u16; 2],
 }
 
+/// Ids of the modelled pieces wrap below this; the ones above are the
+/// cars, the dashboard and the console, which must never share an id
+/// with the level.
+const LEVEL_IDS: u32 = 60_000;
+/// First id of the car models.
+const CAR_ID: u32 = LEVEL_IDS + 1;
+/// First id of the dashboard parts.
+const DASHBOARD_ID: u32 = 62_000;
+/// The starship console's id.
+const COCKPIT_ID: u32 = 63_000;
+
 impl GpuVertex {
-    fn pack(v: &Vertex) -> GpuVertex {
+    /// Pack `v`, as part of piece `id` when given (otherwise its own).
+    fn pack(v: &Vertex, id: Option<u32>) -> GpuVertex {
         let byte = |x: f32| (x.clamp(0.0, 1.0) * 255.0).round() as u8;
+        let id = id.unwrap_or(match v.id {
+            0 => 0,
+            n => 1 + (n - 1) % LEVEL_IDS,
+        });
         GpuVertex {
             pos: v.pos,
             packed: [
@@ -243,7 +265,7 @@ impl GpuVertex {
                 byte((v.bulge + 1.0) / 2.0),
                 byte(v.blink),
             ],
-            fade: v.fade,
+            extra: [half::f16::from_f32(v.fade).to_bits(), id as u16],
         }
     }
 }
@@ -260,11 +282,17 @@ pub struct GpuMesh {
 }
 
 impl GpuMesh {
-    /// Upload a mesh; `None` when it is empty or the device refuses the
-    /// buffers (a validation error or no memory), which is logged and
-    /// leaves that mesh undrawn rather than taking the process down:
-    /// wgpu's default for an uncaptured error is a panic.
-    fn upload(device: &wgpu::Device, label: &str, mesh: &MeshData) -> Option<GpuMesh> {
+    /// Upload a mesh, all of it as piece `id` when given; `None` when it
+    /// is empty or the device refuses the buffers (a validation error or
+    /// no memory), which is logged and leaves that mesh undrawn rather
+    /// than taking the process down: wgpu's default for an uncaptured
+    /// error is a panic.
+    fn upload(
+        device: &wgpu::Device,
+        label: &str,
+        mesh: &MeshData,
+        id: Option<u32>,
+    ) -> Option<GpuMesh> {
         if mesh.is_empty() {
             return None;
         }
@@ -274,7 +302,7 @@ impl GpuMesh {
             .vertices
             .chunks(CHUNK_VERTICES)
             .map(|chunk| {
-                let packed: Vec<GpuVertex> = chunk.iter().map(GpuVertex::pack).collect();
+                let packed: Vec<GpuVertex> = chunk.iter().map(|v| GpuVertex::pack(v, id)).collect();
                 let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                     label: Some(label),
                     contents: bytemuck::cast_slice(&packed),
@@ -370,6 +398,8 @@ pub struct Frame<'a> {
     /// Whether to draw the starship console (the dashboard on levels
     /// that have one).
     pub cockpit: bool,
+    /// How to draw it.
+    pub look: Look,
 }
 
 /// The car's model matrix: at its position, heading `angle` (the model
@@ -421,24 +451,33 @@ impl Scene {
         });
         Scene {
             stars,
-            opaque: GpuMesh::upload(device, "opaque", &models.opaque),
-            transparent: GpuMesh::upload(device, "transparent", &models.transparent),
-            clouds: GpuMesh::upload(device, "clouds", &models.clouds),
-            sky: GpuMesh::upload(device, "sky", &sky_dome(level.sky_low, level.sky_high)),
-            cars: cars
-                .iter()
-                .map(|c| CarGpu {
-                    opaque: GpuMesh::upload(device, "car", &c.opaque),
-                    windows: GpuMesh::upload(device, "car windows", &c.windows),
+            opaque: GpuMesh::upload(device, "opaque", &models.opaque, None),
+            transparent: GpuMesh::upload(device, "transparent", &models.transparent, None),
+            clouds: GpuMesh::upload(device, "clouds", &models.clouds, None),
+            sky: GpuMesh::upload(
+                device,
+                "sky",
+                &sky_dome(level.sky_low, level.sky_high),
+                None,
+            ),
+            cars: (CAR_ID..)
+                .zip(cars)
+                .map(|(id, c)| CarGpu {
+                    opaque: GpuMesh::upload(device, "car", &c.opaque, Some(id)),
+                    windows: GpuMesh::upload(device, "car windows", &c.windows, Some(id)),
                 })
                 .collect(),
-            dashboard: DashboardModel::new()
-                .parts
-                .iter()
-                .map(|m| GpuMesh::upload(device, "dashboard", m))
+            dashboard: (DASHBOARD_ID..)
+                .zip(&DashboardModel::new().parts)
+                .map(|(id, m)| GpuMesh::upload(device, "dashboard", m, Some(id)))
                 .collect(),
             cockpit: if level.cockpit {
-                GpuMesh::upload(device, "cockpit", &drivey_core::cockpit::cockpit())
+                GpuMesh::upload(
+                    device,
+                    "cockpit",
+                    &drivey_core::cockpit::cockpit(),
+                    Some(COCKPIT_ID),
+                )
             } else {
                 None
             },
@@ -519,6 +558,83 @@ impl UniformBlock {
     }
 }
 
+/// Format of the blueprint look's id texture.
+const IDS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Uint;
+
+/// The blueprint look's offscreen target: the solid pieces' ids, the
+/// see-through pieces' ids apart (so a fence is outlined without hiding
+/// the outlines behind it), and a depth buffer, all single-sample.
+#[derive(Debug)]
+struct IdTarget {
+    solid: wgpu::TextureView,
+    glass: wgpu::TextureView,
+    depth: wgpu::TextureView,
+    /// Both id textures, bound for the outlining pass.
+    bind_group: wgpu::BindGroup,
+}
+
+impl IdTarget {
+    fn new(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, width: u32, height: u32) -> Self {
+        let size = wgpu::Extent3d {
+            width: width.max(1),
+            height: height.max(1),
+            depth_or_array_layers: 1,
+        };
+        let make = |label, format, usage| {
+            device
+                .create_texture(&wgpu::TextureDescriptor {
+                    label: Some(label),
+                    size,
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format,
+                    usage,
+                    view_formats: &[],
+                })
+                .create_view(&Default::default())
+        };
+        let ids = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
+        let solid = make("solid ids", IDS_FORMAT, ids);
+        let glass = make("glass ids", IDS_FORMAT, ids);
+        let depth = make(
+            "ids depth",
+            DEPTH_FORMAT,
+            wgpu::TextureUsages::RENDER_ATTACHMENT,
+        );
+        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("ids"),
+            layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&solid),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&glass),
+                },
+            ],
+        });
+        IdTarget {
+            solid,
+            glass,
+            depth,
+            bind_group,
+        }
+    }
+}
+
+/// Where each drawable's uniforms sit in the frame's [`UniformBlock`].
+#[derive(Debug)]
+struct Offsets {
+    world: u32,
+    sky: u32,
+    cars: Vec<u32>,
+    dashboard: Vec<u32>,
+    cockpit: Option<u32>,
+}
+
 /// Pipelines and size-dependent attachments.
 #[derive(Debug)]
 pub struct Renderer {
@@ -526,6 +642,15 @@ pub struct Renderer {
     opaque_pipeline: wgpu::RenderPipeline,
     blend_pipeline: wgpu::RenderPipeline,
     star_pipeline: wgpu::RenderPipeline,
+    /// The blueprint look: pieces drawn as flat ids, stars too, the
+    /// see-through ones apart, then outlined onto the target.
+    id_pipeline: wgpu::RenderPipeline,
+    glass_id_pipeline: wgpu::RenderPipeline,
+    star_id_pipeline: wgpu::RenderPipeline,
+    blueprint_pipeline: wgpu::RenderPipeline,
+    ids_layout: wgpu::BindGroupLayout,
+    /// Made on the first blueprint frame, remade at a new size.
+    ids: Option<IdTarget>,
     uniforms: UniformBlock,
     bind_layout: wgpu::BindGroupLayout,
     width: u32,
@@ -566,7 +691,7 @@ impl Renderer {
             attributes: &wgpu::vertex_attr_array![
                 0 => Float32x3,
                 1 => Unorm8x4,
-                2 => Float32,
+                2 => Uint16x2,
             ],
         };
         let pipeline = |label: &str, blend: Option<wgpu::BlendState>| {
@@ -632,7 +757,7 @@ impl Renderer {
                 module: &shader,
                 entry_point: Some("vs_star"),
                 compilation_options: Default::default(),
-                buffers: &[Some(star_layout)],
+                buffers: &[Some(star_layout.clone())],
             },
             primitive: wgpu::PrimitiveState {
                 topology: wgpu::PrimitiveTopology::TriangleList,
@@ -664,12 +789,110 @@ impl Renderer {
             multiview_mask: None,
             cache: None,
         });
+        // The blueprint look's passes: ids into an R32Uint texture (no
+        // multisampling, ids must not blend), then a full-screen triangle.
+        let id_target = [Some(wgpu::ColorTargetState {
+            format: IDS_FORMAT,
+            blend: None,
+            write_mask: wgpu::ColorWrites::ALL,
+        })];
+        let id_pipeline_for = |label: &str,
+                               vs: &str,
+                               fs: &str,
+                               buffer: &wgpu::VertexBufferLayout<'_>,
+                               solid: bool| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some(vs),
+                    compilation_options: Default::default(),
+                    buffers: &[Some(buffer.clone())],
+                },
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    cull_mode: None,
+                    ..Default::default()
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH_FORMAT,
+                    depth_write_enabled: Some(solid),
+                    depth_compare: Some(wgpu::CompareFunction::Greater),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some(fs),
+                    compilation_options: Default::default(),
+                    targets: &id_target,
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let id_pipeline = id_pipeline_for("ids", "vs_main", "fs_id", &vertex_layout, true);
+        let glass_id_pipeline =
+            id_pipeline_for("glass ids", "vs_main", "fs_id", &vertex_layout, false);
+        let star_id_pipeline =
+            id_pipeline_for("star ids", "vs_star", "fs_star_id", &star_layout, true);
+        let ids_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("ids"),
+            entries: &[0, 1].map(|binding| wgpu::BindGroupLayoutEntry {
+                binding,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Uint,
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            }),
+        });
+        let blueprint_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("blueprint"),
+            bind_group_layouts: &[Some(&bind_layout), Some(&ids_layout)],
+            immediate_size: 0,
+        });
+        let blueprint_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("blueprint"),
+            layout: Some(&blueprint_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_full"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_blueprint"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
         let (msaa_view, depth_view) = attachments(device, format, width, height);
         Renderer {
             format,
             opaque_pipeline,
             blend_pipeline,
             star_pipeline,
+            id_pipeline,
+            glass_id_pipeline,
+            star_id_pipeline,
+            blueprint_pipeline,
+            ids_layout,
+            ids: None,
             // World, sky, the default number of cars and the dashboard parts.
             uniforms: UniformBlock::new(device, &bind_layout, 2 + 8 + PARTS),
             bind_layout,
@@ -688,6 +911,7 @@ impl Renderer {
         self.width = width;
         self.height = height;
         (self.msaa_view, self.depth_view) = attachments(&gpu.device, self.format, width, height);
+        self.ids = None;
     }
 
     fn uniforms(&self, model_view: DMat4, scene: &Scene, fade: f32, time: f32) -> Uniforms {
@@ -755,9 +979,9 @@ impl Renderer {
             frame.time,
         );
         self.uniforms.staging.clear();
-        let world_at = self.uniforms.push(&world);
-        let sky_at = self.uniforms.push(&sky);
-        let car_at: Vec<u32> = frame
+        let world = self.uniforms.push(&world);
+        let sky = self.uniforms.push(&sky);
+        let cars = frame
             .cars
             .iter()
             .map(|car| {
@@ -765,7 +989,7 @@ impl Renderer {
                 self.uniforms.push(&u)
             })
             .collect();
-        let dash_at: Vec<u32> = frame
+        let dashboard = frame
             .dashboard
             .iter()
             .flatten()
@@ -778,16 +1002,37 @@ impl Renderer {
         // The console is in camera space, at the distance where its units
         // (half the screen height) fill the screen: a 90° vertical field
         // of view shows ±d at distance d.
-        let cockpit_at = (frame.cockpit && scene.cockpit.is_some()).then(|| {
+        let cockpit = (frame.cockpit && scene.cockpit.is_some()).then(|| {
             const D: f64 = 0.2;
             let m = DMat4::from_translation(glam::DVec3::new(0.0, 0.0, -D))
                 * DMat4::from_scale(glam::DVec3::splat(D));
             let u = self.uniforms(m, scene, frame.fade, frame.time);
             self.uniforms.push(&u)
         });
+        let at = Offsets {
+            world,
+            sky,
+            cars,
+            dashboard,
+            cockpit,
+        };
         self.uniforms
             .upload(&gpu.device, &gpu.queue, &self.bind_layout);
+        match frame.look {
+            Look::Normal => self.draw_normal(gpu, scene, frame, target, &at),
+            Look::Blueprint => self.draw_blueprint(gpu, scene, frame, target, &at),
+        }
+    }
 
+    /// The duotone silhouettes, multisampled, resolved into `target`.
+    fn draw_normal(
+        &self,
+        gpu: &Gpu,
+        scene: &Scene,
+        frame: &Frame<'_>,
+        target: &wgpu::TextureView,
+        at: &Offsets,
+    ) {
         let bg = scene.background;
         let mut encoder = gpu
             .device
@@ -831,44 +1076,172 @@ impl Renderer {
                 }
             };
             pass.set_pipeline(&self.opaque_pipeline);
-            draw(&mut pass, &scene.opaque, world_at);
+            draw(&mut pass, &scene.opaque, at.world);
             // Drivey.js hides the sky only from the aerial and satellite
             // mounts, which a screensaver does not use.
-            draw(&mut pass, &scene.sky, sky_at);
-            draw(&mut pass, &scene.clouds, world_at);
-            for (car, &at) in frame.cars.iter().zip(&car_at) {
+            draw(&mut pass, &scene.sky, at.sky);
+            draw(&mut pass, &scene.clouds, at.world);
+            for (car, &offset) in frame.cars.iter().zip(&at.cars) {
                 if let Some(model) = scene.cars.get(car.model) {
-                    draw(&mut pass, &model.opaque, at);
+                    draw(&mut pass, &model.opaque, offset);
                 }
             }
             // Stars after everything solid, before the translucent layers
             // that may lie in front of them.
             if let Some((buffer, count)) = &scene.stars {
                 pass.set_pipeline(&self.star_pipeline);
-                pass.set_bind_group(0, &self.uniforms.bind_group, &[world_at]);
+                pass.set_bind_group(0, &self.uniforms.bind_group, &[at.world]);
                 pass.set_vertex_buffer(0, buffer.slice(..));
                 pass.draw(0..6, 0..*count);
             }
             pass.set_pipeline(&self.blend_pipeline);
-            draw(&mut pass, &scene.transparent, world_at);
-            for (car, &at) in frame.cars.iter().zip(&car_at) {
+            draw(&mut pass, &scene.transparent, at.world);
+            for (car, &offset) in frame.cars.iter().zip(&at.cars) {
                 if let Some(model) = scene.cars.get(car.model) {
-                    draw(&mut pass, &model.windows, at);
+                    draw(&mut pass, &model.windows, offset);
                 }
             }
-            if !dash_at.is_empty() {
+            if !at.dashboard.is_empty() {
                 pass.set_pipeline(&self.opaque_pipeline);
-                for (mesh, &at) in scene.dashboard.iter().zip(&dash_at) {
-                    draw(&mut pass, mesh, at);
+                for (mesh, &offset) in scene.dashboard.iter().zip(&at.dashboard) {
+                    draw(&mut pass, mesh, offset);
                 }
             }
-            if let Some(at) = cockpit_at {
+            if let Some(offset) = at.cockpit {
                 pass.set_pipeline(&self.opaque_pipeline);
-                draw(&mut pass, &scene.cockpit, at);
+                draw(&mut pass, &scene.cockpit, offset);
             }
         }
         gpu.queue.submit([encoder.finish()]);
     }
+
+    /// The blueprint look (Drivey.js's wireframe effect): every piece's id
+    /// drawn flat, no sky, then a pass that outlines where ids change,
+    /// pale on Prussian blue.  See-through pieces go into a texture of
+    /// their own, behind solid ones but hiding nothing, so both outlines
+    /// show (Drivey.js left them out, and the Star Gate with them).
+    fn draw_blueprint(
+        &mut self,
+        gpu: &Gpu,
+        scene: &Scene,
+        frame: &Frame<'_>,
+        target: &wgpu::TextureView,
+        at: &Offsets,
+    ) {
+        let ids = self.ids.get_or_insert_with(|| {
+            IdTarget::new(&gpu.device, &self.ids_layout, self.width, self.height)
+        });
+        let mut encoder = gpu
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("blueprint"),
+            });
+        let bind = &self.uniforms.bind_group;
+        let draw = |pass: &mut wgpu::RenderPass<'_>, mesh: &Option<GpuMesh>, at: u32| {
+            if let Some(mesh) = mesh {
+                pass.set_bind_group(0, bind, &[at]);
+                mesh.draw(pass);
+            }
+        };
+        {
+            let solid = wgpu::LoadOp::Clear(0.0);
+            let mut pass = id_pass(&mut encoder, "solid ids", &ids.solid, &ids.depth, solid);
+            pass.set_pipeline(&self.id_pipeline);
+            draw(&mut pass, &scene.opaque, at.world);
+            draw(&mut pass, &scene.clouds, at.world);
+            for (car, &offset) in frame.cars.iter().zip(&at.cars) {
+                if let Some(model) = scene.cars.get(car.model) {
+                    draw(&mut pass, &model.opaque, offset);
+                }
+            }
+            for (mesh, &offset) in scene.dashboard.iter().zip(&at.dashboard) {
+                draw(&mut pass, mesh, offset);
+            }
+            if let Some(offset) = at.cockpit {
+                draw(&mut pass, &scene.cockpit, offset);
+            }
+            if let Some((buffer, count)) = &scene.stars {
+                pass.set_pipeline(&self.star_id_pipeline);
+                pass.set_bind_group(0, bind, &[at.world]);
+                pass.set_vertex_buffer(0, buffer.slice(..));
+                pass.draw(0..6, 0..*count);
+            }
+        }
+        {
+            let mut pass = id_pass(
+                &mut encoder,
+                "glass ids",
+                &ids.glass,
+                &ids.depth,
+                wgpu::LoadOp::Load,
+            );
+            pass.set_pipeline(&self.glass_id_pipeline);
+            draw(&mut pass, &scene.transparent, at.world);
+            for (car, &offset) in frame.cars.iter().zip(&at.cars) {
+                if let Some(model) = scene.cars.get(car.model) {
+                    draw(&mut pass, &model.windows, offset);
+                }
+            }
+        }
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("outlines"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: target,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&self.blueprint_pipeline);
+            // The world's uniforms, for the fade between levels.
+            pass.set_bind_group(0, &self.uniforms.bind_group, &[at.world]);
+            pass.set_bind_group(1, &ids.bind_group, &[]);
+            pass.draw(0..3, 0..1);
+        }
+        gpu.queue.submit([encoder.finish()]);
+    }
+}
+
+/// A pass drawing ids into `view` (cleared to 0, the background), with
+/// `depth` cleared or kept as `load` says.
+fn id_pass<'e>(
+    encoder: &'e mut wgpu::CommandEncoder,
+    label: &'static str,
+    view: &wgpu::TextureView,
+    depth: &wgpu::TextureView,
+    load: wgpu::LoadOp<f32>,
+) -> wgpu::RenderPass<'e> {
+    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some(label),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                store: wgpu::StoreOp::Store,
+            },
+        })],
+        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+            view: depth,
+            depth_ops: Some(wgpu::Operations {
+                load,
+                store: wgpu::StoreOp::Store,
+            }),
+            stencil_ops: None,
+        }),
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    })
 }
 
 fn attachments(

@@ -637,7 +637,11 @@ pub(super) fn model(level: &Level, seed: u64) -> Result<Models, LevelError> {
     let meshes = mesh_all(&models);
     let mut opaque = MeshData::default();
     let mut transparent = MeshData::default();
-    for (model, mesh) in models.iter().zip(meshes) {
+    // One id per piece, as Drivey.js gives each geometry its own colour
+    // for the blueprint look; 0 is the background.
+    let mut ids = 1..;
+    for (model, mut mesh) in models.iter().zip(meshes) {
+        mesh.set_id(ids.next().unwrap_or(0));
         if model.is_transparent() {
             transparent.append(mesh);
         } else {
@@ -645,7 +649,8 @@ pub(super) fn model(level: &Level, seed: u64) -> Result<Models, LevelError> {
         }
     }
     let mut clouds = MeshData::default();
-    for mesh in mesh_all(&cloud_models) {
+    for mut mesh in mesh_all(&cloud_models) {
+        mesh.set_id(ids.next().unwrap_or(0));
         clouds.append(mesh);
     }
     tracing::debug!(
