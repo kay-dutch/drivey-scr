@@ -23,6 +23,10 @@ original level built in.
 
 <sub>The Industrial Zone, the level it starts on. The other eight are a surprise.</sub>
 
+<img src="docs/panorama.png" alt="Three monitors side by side: the Industrial Zone's road ahead on the middle one, the overpass and fences carrying on across the left and right ones" width="820">
+
+<sub>On three monitors, one view round you like a cockpit.</sub>
+
 ---
 
 ## Install
@@ -120,9 +124,9 @@ and right continue the view, as if the monitors stood round you like a
 cockpit: lines meet at the seams, also between monitors of different
 widths, and the three together span at most 200°, so the view never wraps
 round behind the car (with three screens the middle one sees a narrower,
-closer view than a single screen does). Any further monitors stay black. The Screens checkboxes
-in the settings take monitors out of the saver altogether: on Windows the
-desktop stays visible and usable on them.
+closer view than a single screen does). Any further monitors stay black.
+The Screens checkboxes in the settings take monitors out of the saver
+altogether: on Windows the desktop stays visible and usable on them.
 
 **It exits as soon as it starts.** It exits on any key, click, wheel or
 mouse movement, like every screen saver, with two exceptions: the first
