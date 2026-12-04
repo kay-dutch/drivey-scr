@@ -25,7 +25,7 @@ original level built in.
 
 <img src="docs/panorama.png" alt="Three monitors side by side: the Industrial Zone's road ahead on the middle one, the overpass and fences carrying on across the left and right ones" width="820">
 
-<sub>On three monitors, one view round you like a cockpit.</sub>
+<sub>With three monitors, you get a cockpit-like view that surrounds you.</sub>
 
 ---
 
