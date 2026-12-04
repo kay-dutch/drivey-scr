@@ -152,7 +152,9 @@ The levels are the original Drivey files in `levels/`, built into the
 binary; `--levels-dir levels` reads them from disk for editing, and
 `--level path/to/file.html` loads any file. The Star Gate adds `rand(x)`
 and `fract(x)` to the expression language, a `profile` attribute for a
-road that climbs and dives, and `traffic="false"`.
+road that climbs and dives, and `traffic="false"`. Features may name
+shapes to keep out of (`avoid="overpassSpans"`): the Industrial Zone's
+street lights no longer grow through its overpasses.
 
 Releases are cut by tagging: bump the version in `Cargo.toml`, `git tag
 v0.1.0`, push the tag, and the `release` workflow builds the installer, the

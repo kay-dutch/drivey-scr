@@ -444,6 +444,84 @@ fn model_feature(
     Ok((models, stars))
 }
 
+/// An item's models and its stars, or `None` for items modelled in
+/// order afterwards (cityscapes and clouds draw random numbers).
+type Modelled = Option<Result<(Vec<Model>, Vec<Star>), LevelError>>;
+
+/// Apply the features' `avoid` lists: each part whose centre lies inside
+/// the outline of a shape it names is dropped.  `modelled` is the result
+/// for each item, in order.
+fn keep_out(items: &[Item], mut modelled: Vec<Modelled>) -> Vec<Modelled> {
+    let wanted: Vec<&str> = items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Feature(f) => Some(f.avoid.iter().map(String::as_str)),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    if wanted.is_empty() {
+        return modelled;
+    }
+    // The named shapes' outlines in world space, as their models place them.
+    let mut outlines: HashMap<&str, Vec<Vec<DVec2>>> = HashMap::new();
+    for (item, result) in items.iter().zip(&modelled) {
+        if let (Item::Shape(shape), Some(Ok((models, _)))) = (item, result)
+            && let Some(id) = shape.id.as_deref().filter(|id| wanted.contains(id))
+        {
+            let polygons = outlines.entry(id).or_default();
+            for model in models {
+                for polygon in model.groups.iter().flatten() {
+                    polygons.push(polygon.iter().map(|p| p.truncate() * model.scale).collect());
+                }
+            }
+        }
+    }
+    for (item, result) in items.iter().zip(&mut modelled) {
+        let (Item::Feature(feature), Some(Ok((models, _)))) = (item, result) else {
+            continue;
+        };
+        let keep_out: Vec<&Vec<DVec2>> = feature
+            .avoid
+            .iter()
+            .filter_map(|id| outlines.get(id.as_str()))
+            .flatten()
+            .collect();
+        if keep_out.is_empty() {
+            continue;
+        }
+        let mut dropped = 0;
+        for model in models.iter_mut() {
+            for group in &mut model.groups {
+                let before = group.len();
+                group.retain(|polygon| {
+                    let centre = polygon.iter().map(|p| p.truncate()).sum::<DVec2>()
+                        / polygon.len().max(1) as f64;
+                    !keep_out.iter().any(|outline| inside(centre, outline))
+                });
+                dropped += before - group.len();
+            }
+        }
+        tracing::debug!(avoid = ?feature.avoid, dropped, "feature parts kept out");
+    }
+    modelled
+}
+
+/// Whether `p` lies inside the polygon `outline` (even-odd rule).
+fn inside(p: DVec2, outline: &[DVec2]) -> bool {
+    let mut inside = false;
+    let mut previous = outline.last().copied().unwrap_or_default();
+    for &point in outline {
+        if (point.y > p.y) != (previous.y > p.y)
+            && p.x < (previous.x - point.x) * (p.y - point.y) / (previous.y - point.y) + point.x
+        {
+            inside = !inside;
+        }
+        previous = point;
+    }
+    inside
+}
+
 fn model_cityscape(
     city: &Cityscape,
     roads: &Roads,
@@ -607,8 +685,6 @@ pub(super) fn model(level: &Level, seed: u64) -> Result<Models, LevelError> {
         }
     }
     let roads_ref = &roads;
-    // A feature's models and its stars, or `None` for items done below.
-    type Modelled = Option<Result<(Vec<Model>, Vec<Star>), LevelError>>;
     let parallel: Vec<Modelled> = par_map(&level.items, |item| match item {
         Item::Shape(shape) => {
             Some(model_shape(shape, roads_ref, &elevate, strips).map(|m| (vec![m], Vec::new())))
@@ -616,6 +692,7 @@ pub(super) fn model(level: &Level, seed: u64) -> Result<Models, LevelError> {
         Item::Feature(feature) => Some(model_feature(feature, roads_ref, &elevate, strips)),
         Item::Cityscape(_) | Item::Clouds(_) => None,
     });
+    let parallel = keep_out(&level.items, parallel);
     let mut models: Vec<Model> = Vec::new();
     let mut stars: Vec<Star> = Vec::new();
     let mut cloud_models: Vec<Model> = Vec::new();
@@ -767,6 +844,33 @@ mod tests {
         // Dots: one disc per spacing plus the end.
         let dots = model_dotted(road, &flat, LineParams { spacing: 0.1, ..p });
         assert_eq!(dots.len(), 11);
+    }
+
+    #[test]
+    fn features_keep_out_of_the_shapes_they_avoid() {
+        // A post about every 10 m, and a 20 m wide block across the road
+        // over one 40 m stretch: the posts inside it go, the others stay.
+        let posts = |avoid: &str| {
+            format!(
+                r#"<drivey length="1000">
+                <shape id="block" height="3"><dashed width="20" length="40" spacing="960"></dashed></shape>
+                <feature spacing="10" {avoid}><box x="5" width="0.2" height="4" length="0.2"></box></feature>
+                </drivey>"#
+            )
+        };
+        let triangles = |text: &str| level(text).model(1).unwrap().opaque.triangle_count();
+        let block_alone = triangles(
+            r#"<drivey length="1000"><shape id="block" height="3"><dashed width="20" length="40" spacing="960"></dashed></shape></drivey>"#,
+        );
+        let all = triangles(&posts("")) - block_alone;
+        let kept = triangles(&posts(r#"avoid="block""#)) - block_alone;
+        // Boxes repeat every spacing + length (10.2 m): 98 on the loop.
+        let per_post = all / 98;
+        assert_eq!(all % 98, 0, "{all} triangles for 98 posts");
+        // The block covers 40 m of the loop: four posts are in it.
+        assert_eq!(kept / per_post, 94, "{} of 98 posts kept", kept / per_post);
+        // An unknown id keeps everything.
+        assert_eq!(triangles(&posts(r#"avoid="nothing""#)) - block_alone, all);
     }
 
     #[test]

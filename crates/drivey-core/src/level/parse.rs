@@ -402,6 +402,7 @@ fn shape(e: &Element) -> Result<Shape, LevelError> {
         });
     }
     Ok(Shape {
+        id: e.text("id").map(str::to_string),
         shade: e.f64("shade", 0.5)?,
         alpha: e.f64("alpha", 1.0)?,
         fade: e.f64("fade", 0.0)?,
@@ -448,6 +449,15 @@ fn feature(e: &Element) -> Result<Feature, LevelError> {
         road: e.road("road")?,
         start: e.opt_f64("start")?,
         end: e.opt_f64("end")?,
+        avoid: e
+            .text("avoid")
+            .map(|ids| {
+                ids.split([',', ' '])
+                    .filter(|id| !id.is_empty())
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default(),
         parts,
     })
 }

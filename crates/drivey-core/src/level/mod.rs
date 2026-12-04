@@ -166,6 +166,8 @@ pub enum Item {
 /// `<shape>`: a group of lines sharing shade, height and base.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Shape {
+    /// The `id` it was given, for features to name in `avoid`.
+    pub id: Option<String>,
     /// Shade 0..1 through the duotone ramp.
     pub shade: f64,
     /// Opacity; below 1 goes into the transparent mesh.
@@ -227,6 +229,10 @@ pub struct Feature {
     pub start: Option<f64>,
     /// End along the road, metres.
     pub end: Option<f64>,
+    /// Ids of shapes this feature keeps out of (`avoid`, not in Drivey): a
+    /// part whose centre falls inside one of their outlines is left out,
+    /// so a street light does not grow through an overpass.
+    pub avoid: Vec<String>,
     /// The parts.
     pub parts: Vec<Part>,
 }

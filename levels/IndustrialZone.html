@@ -39,7 +39,7 @@
     </repeat>
   </feature>
   <!-- street lights -->
-  <feature id="streetlights" spacing="80">
+  <feature id="streetlights" spacing="80" avoid="overpassSpans">
     <number id="lampHeight" value="0.2"></number>
     <number id="poleHeight" value="15"></number>
     <box x="-8" width="{lampHeight}" height="{poleHeight + lampHeight}" length="{lampHeight}" shade="{groundShade}"></box>
