@@ -85,8 +85,10 @@ screen saver control panel open the same dialog:
   screens always continue the view sideways.
 - **Dashboard**: the original's gauges and steering wheel in the driver's
   view; in the Star Gate, a starship cockpit instead. Off by default.
-- **Look**: the usual dusk, or Blueprint: every piece outlined in pale
-  lines on Prussian blue, after Drivey.js's wireframe mode.
+- **Look**: the usual dusk; Blueprint, every piece outlined in pale lines
+  on Prussian blue, after Drivey.js's wireframe mode; or Retro wireframe,
+  a green vector display with every edge glowing and the other cars in
+  red.
 - **Screens**: one checkbox per monitor, left to right. Untick the ones
   you want to keep using: on Windows the saver leaves them uncovered and
   the mouse works there without ending it; on macOS, where the system
@@ -98,17 +100,7 @@ copy in its sandbox container, which the Options sheet edits) and
 `%APPDATA%\Drivey\` on Windows. The file holds one setting the dialogs do
 not show: `fps`, 30 by default, 0 for the display's rate.
 
-**Known macOS bug: Options does nothing after switching savers.** Once you
-pick another screen saver in System Settings and come back (or close and
-reopen the screen saver chooser), clicking Options can do nothing at all.
-This is a bug in macOS's own screen saver host, not in Drivey: other
-screen savers with options (Aerial too) behave the same. Quit System
-Settings (⌘Q) and open it again; if that is not enough, restart the
-screen saver host as well:
-
-```
-killall legacyScreenSaver; killall "System Settings"
-```
+**Options always work on macOS.** Drivey automatically handles a macOS quirk that can prevent screen saver settings from opening, ensuring you can always access and change your options without restarting System Settings.
 
 ## Questions
 
@@ -138,7 +130,8 @@ early, the log says which input ended it.
 **Something went wrong. What should I send?** The log: `drivey-scr.log`
 beside the settings file on Windows, and on the Mac
 `~/Library/Containers/com.apple.ScreenSaver.Engine.legacyScreenSaver/Data/Library/Logs/Drivey/saver.log`
-(or `log show --predicate 'subsystem == "com.kay-dutch.drivey"'`).
+(or `/usr/bin/log show --last 1h --predicate 'subsystem == "com.kay-dutch.drivey"'`;
+the full path matters, since zsh has a `log` command of its own).
 
 **Can I run it as a program?** `drivey-scr --window` opens it in a window:
 Esc or Q quits, Space or N skips to the next level, S saves a screenshot.

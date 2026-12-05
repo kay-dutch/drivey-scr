@@ -38,6 +38,9 @@ struct VertexOut {
     // 0..1 toward the cockpit's amber flash colour.
     @location(2) flash: f32,
     @location(3) @interpolate(flat) id: u32,
+    // View-space position before the bulge, for the faces' directions in
+    // the outlined looks.
+    @location(4) view: vec3<f32>,
 };
 
 // The cockpit light's glow: a warm amber, kept low.
@@ -72,6 +75,7 @@ fn vs_main(v: VertexIn) -> VertexOut {
     out.shade = clamp(shade - fade * screen_z / u.resolution.y, 0.0, 1.0);
     out.alpha = v.packed.y;
     out.id = v.extra.y;
+    out.view = view_pos.xyz;
     out.flash = flash * FLASH_STRENGTH;
     // About a pixel up or down, to hide cracks between caps and walls.
     let bulge = v.packed.z * 2.0 - 1.0;
@@ -248,18 +252,43 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     return vec4<f32>(mix(color, u.background.rgb, u.params.z), in.alpha);
 }
 
-// The blueprint look (Drivey.js's wireframe effect).  First every solid
-// piece writes its id, see-through ones nothing; then a full-screen pass
-// draws a pale line wherever a pixel's id differs from a neighbour's
+// The outlined looks.  First every piece writes its id (low 16 bits) and
+// the direction its face points (high 16, octahedral, 8 bits a
+// coordinate), see-through pieces into a texture of their own; then a
+// full-screen pass draws the lines.  Blueprint (Drivey.js's wireframe
+// effect): a pale line wherever a pixel's id differs from a neighbour's
 // (Drivey.js runs a Sobel filter over flat id colours and keeps every
-// edge it finds), on Prussian blue.
+// edge it finds), on Prussian blue.  Retro: a green vector display, also
+// drawing every crease between faces, with a phosphor glow.
+
+// A unit vector in 16 bits (octahedral mapping).
+fn oct_encode(n: vec3<f32>) -> u32 {
+    var p = n.xy / (abs(n.x) + abs(n.y) + abs(n.z));
+    if n.z < 0.0 {
+        p = (1.0 - abs(p.yx)) * select(vec2<f32>(-1.0), vec2<f32>(1.0), p >= vec2<f32>(0.0));
+    }
+    let q = vec2<u32>(round(clamp(p * 0.5 + 0.5, vec2<f32>(0.0), vec2<f32>(1.0)) * 255.0));
+    return q.x | (q.y << 8u);
+}
+
+fn oct_decode(e: u32) -> vec3<f32> {
+    let p = vec2<f32>(f32(e & 255u), f32((e >> 8u) & 255u)) / 255.0 * 2.0 - 1.0;
+    var n = vec3<f32>(p, 1.0 - abs(p.x) - abs(p.y));
+    if n.z < 0.0 {
+        n = vec3<f32>((1.0 - abs(n.yx)) * select(vec2<f32>(-1.0), vec2<f32>(1.0), n.xy >= vec2<f32>(0.0)), n.z);
+    }
+    return normalize(n);
+}
 
 @fragment
 fn fs_id(in: VertexOut) -> @location(0) u32 {
     if in.alpha < 0.01 {
         discard;
     }
-    return in.id;
+    // The face's direction from the position's change across the pixel:
+    // one value over a flat face, whatever triangles it is made of.
+    let normal = normalize(cross(dpdx(in.view), dpdy(in.view)));
+    return (in.id & 0xffffu) | (oct_encode(normal) << 16u);
 }
 
 // Stars are round pieces of their own; the jets are left out.
@@ -278,11 +307,11 @@ fn fs_star_id(in: StarOut) -> @location(0) u32 {
 
 // Whether any of the 3×3 pixels around `here` has another id in `ids`.
 fn id_edge(ids: texture_2d<u32>, here: vec2<i32>, size: vec2<i32>) -> bool {
-    let id = textureLoad(ids, here, 0).r;
+    let id = textureLoad(ids, here, 0).r & 0xffffu;
     for (var dy = -1; dy <= 1; dy++) {
         for (var dx = -1; dx <= 1; dx++) {
             let p = clamp(here + vec2<i32>(dx, dy), vec2<i32>(0, 0), size);
-            if textureLoad(ids, p, 0).r != id {
+            if (textureLoad(ids, p, 0).r & 0xffffu) != id {
                 return true;
             }
         }
@@ -307,4 +336,76 @@ fn fs_blueprint(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     let edge = select(0.0, 1.0, id_edge(solid_ids, here, size) || id_edge(glass_ids, here, size));
     let color = mix(PRUSSIAN_BLUE, LINE, edge);
     return vec4<f32>(mix(color, PRUSSIAN_BLUE, u.params.z), 1.0);
+}
+
+// Faces meeting at more than about 25° make a crease line.
+const CREASE: f32 = 0.9;
+const PHOSPHOR: vec3<f32> = vec3<f32>(0.35, 1.0, 0.55);
+// The other cars, like a vector game's enemies.
+const ENEMY: vec3<f32> = vec3<f32>(1.0, 0.32, 0.25);
+// The screen's own faint glow where nothing is drawn.
+const DARK_GREEN: vec3<f32> = vec3<f32>(0.0, 0.03, 0.015);
+// Ids of the other cars (the own car, model 0, is 60001).
+const ENEMY_FIRST: u32 = 60002u;
+const ENEMY_LAST: u32 = 61999u;
+
+// Whether two pixels lie on different pieces or on faces at an angle.
+fn differs(a: u32, b: u32) -> bool {
+    let ia = a & 0xffffu;
+    let ib = b & 0xffffu;
+    if ia != ib {
+        return true;
+    }
+    if ia == 0u || ia >= STAR_IDS {
+        return false;
+    }
+    return dot(oct_decode(a >> 16u), oct_decode(b >> 16u)) < CREASE;
+}
+
+fn is_enemy(id: u32) -> bool {
+    let i = id & 0xffffu;
+    return i >= ENEMY_FIRST && i <= ENEMY_LAST;
+}
+
+@fragment
+fn fs_retro(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
+    let dims = vec2<i32>(textureDimensions(solid_ids));
+    let size = dims - vec2<i32>(1, 1);
+    let here = vec2<i32>(at.xy);
+    // Lines about as thick on a 4K screen as on a 1080p one.
+    let step = max(1, i32(round(f32(dims.y) / 1080.0)));
+    let solid = textureLoad(solid_ids, here, 0).r;
+    let glass = textureLoad(glass_ids, here, 0).r;
+    // A line one pixel wide (scaled on big screens), on one side of each
+    // edge only: Drivey's fine lines, not a stroke.
+    var edge = 0.0;
+    var enemy = is_enemy(solid);
+    for (var k = 0; k < 2; k++) {
+        let p = clamp(here + vec2<i32>(1 - k, k) * step, vec2<i32>(0, 0), size);
+        let s = textureLoad(solid_ids, p, 0).r;
+        if differs(solid, s) || differs(glass, textureLoad(glass_ids, p, 0).r) {
+            edge = 1.0;
+            enemy = enemy || is_enemy(s);
+        }
+    }
+    // A faint phosphor halo: how many points on a ring two pixels out lie
+    // across a line from here.
+    var glow = 0.0;
+    for (var k = 0; k < 8; k++) {
+        let angle = (f32(k) + 0.5) * 0.7853982;
+        let p = clamp(here + vec2<i32>(round(vec2<f32>(cos(angle), sin(angle)) * f32(2 * step))), vec2<i32>(0, 0), size);
+        let s = textureLoad(solid_ids, p, 0).r;
+        if differs(solid, s) {
+            glow += 1.0 / 8.0;
+            enemy = enemy || is_enemy(s);
+        }
+    }
+    let ink = select(PHOSPHOR, ENEMY, enemy);
+    var color = DARK_GREEN + ink * edge + ink * 0.25 * glow * (1.0 - edge);
+    // Scanlines, and the tube darker toward its rim.
+    let row = f32(here.y / step);
+    color *= 0.74 + 0.26 * (0.5 + 0.5 * cos(row * 3.14159265));
+    let uv = at.xy / vec2<f32>(dims) - 0.5;
+    color *= 1.0 - 1.1 * dot(uv, uv);
+    return vec4<f32>(mix(color, DARK_GREEN, u.params.z), 1.0);
 }

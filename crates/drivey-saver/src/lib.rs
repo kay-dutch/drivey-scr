@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 use drivey_core::camera::{Mount, Panorama, ScreenRole};
 use drivey_core::car::DrivingSide;
-use drivey_core::settings::{DEFAULT_LEVEL, LOOKS, RANDOM};
+use drivey_core::settings::{DEFAULT_LEVEL, LOOK_NAMES, LOOKS, RANDOM};
 use drivey_core::{Schedule, Settings, levels};
 use drivey_gpu::{DUMP_FORMAT, Frame, Gpu, Loaded, Loader, Offscreen, Renderer, Scene};
 use objc2::rc::{Allocated, Retained};
@@ -36,12 +36,13 @@ use objc2::{
 };
 use objc2_app_kit::{
     NSBackingStoreType, NSBitmapImageRep, NSButton, NSColor, NSControlStateValueOff,
-    NSControlStateValueOn, NSDeviceRGBColorSpace, NSFont, NSPopUpButton, NSScreen, NSTextAlignment,
-    NSTextField, NSView, NSWindow, NSWindowStyleMask, NSWorkspace,
+    NSControlStateValueOn, NSDeviceRGBColorSpace, NSFont, NSPanel, NSPopUpButton, NSScreen,
+    NSTextAlignment, NSTextField, NSView, NSWindow, NSWindowOcclusionState, NSWindowStyleMask,
+    NSWorkspace,
 };
 use objc2_foundation::{
-    NSDistributedNotificationCenter, NSNotification, NSObject, NSObjectProtocol, NSPoint, NSRect,
-    NSSize, NSString, NSTimeInterval, NSURL,
+    NSArray, NSDictionary, NSDistributedNotificationCenter, NSNotification, NSNumber, NSObject,
+    NSObjectProtocol, NSPoint, NSRect, NSSize, NSString, NSTimeInterval, NSURL,
 };
 use objc2_screen_saver::ScreenSaverView;
 
@@ -549,6 +550,15 @@ struct Ivars {
     /// Whether the host stopped this view (`stopAnimation`) since it last
     /// started it; such a view does not start itself again.
     host_stopped: Cell<bool>,
+    /// Whether `drawRect:` started the animation itself (for System
+    /// Settings' preview) rather than the host.
+    self_started: Cell<bool>,
+    /// `animateOneFrame` calls, to check on System Settings now and then.
+    ticks: Cell<u64>,
+    /// The settings file's modification time when the drive started, and
+    /// when it was last looked at (see `restart_if_settings_changed`).
+    settings_stamp: Cell<Option<std::time::SystemTime>>,
+    settings_checked: Cell<Option<Instant>>,
 }
 
 define_class!(
@@ -573,6 +583,10 @@ define_class!(
                 role: Cell::new(ScreenRole::Middle),
                 enabled: Cell::new(true),
                 host_stopped: Cell::new(false),
+                self_started: Cell::new(false),
+                ticks: Cell::new(0),
+                settings_stamp: Cell::new(None),
+                settings_checked: Cell::new(None),
             });
             // SAFETY: calling the superclass's designated initializer.
             let this: Option<Retained<Self>> = unsafe { msg_send![super(this), initWithFrame: frame, isPreview: is_preview] };
@@ -616,14 +630,13 @@ define_class!(
             let mtm = MainThreadMarker::from(self);
             // A fresh sheet on every click: a window kept from an earlier
             // click can come back frozen once the host has wedged (see
-            // liquid-glass-screensaver's notes).  An earlier sheet still
-            // attached is ended first, so it cannot hold up the new one.
+            // liquid-glass-screensaver's notes).  One Options sheet at a
+            // time: an earlier one still up here saves and closes first, and
+            // any other Drivey host is told to do the same with its own.
             let stale = SHEET.with(|cell| {
-                cell.borrow().as_ref().and_then(|old| {
-                    let window = old.window();
-                    window.sheetParent().map(|parent| parent.endSheet(&window))
-                })
+                cell.borrow().as_ref().is_some_and(|old| old.save_if_open("a newer sheet here"))
             });
+            announce_options();
             let sheet = SettingsSheet::new(Settings::load(), mtm);
             let window = sheet.window();
             // The host may release this view as soon as it has the window
@@ -633,7 +646,13 @@ define_class!(
             // The previous one goes now that nothing is shown by it.
             let previous = SHEET.with(|cell| cell.borrow_mut().replace(sheet));
             drop(previous);
-            tracing::info!(stale = stale.is_some(), "settings sheet requested");
+            SERVED_OPTIONS.store(true, std::sync::atomic::Ordering::Relaxed);
+            tracing::info!(stale, window = window.windowNumber(), "settings sheet requested");
+            SHEET.with(|cell| {
+                if let Some(sheet) = cell.borrow().as_ref() {
+                    sheet.check_shown_later();
+                }
+            });
             Some(window)
         }
 
@@ -647,6 +666,7 @@ define_class!(
             // SAFETY: calling the superclass implementation.
             let _: () = unsafe { msg_send![super(self), startAnimation] };
             self.ivars().host_stopped.set(false);
+            self.ivars().self_started.set(false);
             // The window is known by now: settle the role.
             if !self.ivars().is_preview.get() && self.ivars().state.borrow().is_none() {
                 let role = screen_role(self, MainThreadMarker::from(self));
@@ -700,6 +720,18 @@ define_class!(
 
         #[unsafe(method(animateOneFrame))]
         fn animate_one_frame(&self) {
+            let ticks = self.ivars().ticks.get() + 1;
+            self.ivars().ticks.set(ticks);
+            // An animation started for System Settings' preview ends with
+            // System Settings (checked every two seconds).
+            if self.ivars().self_started.get() && ticks.is_multiple_of(60) && !system_settings_running() {
+                tracing::info!("System Settings closed: stopping the preview's animation");
+                // SAFETY: plain call on a fully initialised view, on the main
+                // thread; no borrow of the view's state is held here.
+                unsafe { self.stopAnimation() };
+                return;
+            }
+            self.restart_if_settings_changed();
             self.ensure_state();
             // Frames on the layer are on screen already; only bitmaps need
             // `drawRect:`.
@@ -722,7 +754,10 @@ define_class!(
             // process, after the last one quit on willstop), which left the
             // preview frozen on its first frame.  A view on screen that the
             // host has not stopped starts its own animation; ghosts (no area)
-            // and stopped views stay still.
+            // and stopped views stay still.  Only while System Settings is
+            // open: WallpaperAgent also keeps a host with a view it only
+            // draws, ready for the next run, and starting that one burned a
+            // third of a core unseen (found in NoSignal, 2026-12-04).
             // SAFETY: plain query on a fully initialised view.
             let animating = unsafe { self.isAnimating() };
             if !animating
@@ -730,12 +765,15 @@ define_class!(
                 && bounds.size.width >= 1.0
                 && bounds.size.height >= 1.0
                 && self.window().is_some_and(|w| w.isVisible())
+                && system_settings_running()
             {
-                tracing::info!("drawn but never started: starting the animation");
+                tracing::info!("drawn but never started: starting the animation for System Settings");
+                self.ivars().self_started.set(true);
                 // SAFETY: plain call on a fully initialised view, on the main
                 // thread; no borrow of the view's state is held here.
                 unsafe { self.startAnimation() };
             }
+            self.restart_if_settings_changed();
             self.ensure_state();
             let mut guard = self.ivars().state.borrow_mut();
             // Nothing new since the last draw: the host is driving the
@@ -805,6 +843,38 @@ impl DriveyView {
         )
     }
 
+    /// Start again with the new settings when the settings file changed
+    /// (looked at once a second).  Options runs in another process, so a
+    /// running preview kept the old ones until the next run (found in
+    /// NoSignal, 2026-12-04); hand edits of the file count too.
+    fn restart_if_settings_changed(&self) {
+        let iv = self.ivars();
+        if iv.state.borrow().is_none() {
+            return;
+        }
+        let now = Instant::now();
+        if iv
+            .settings_checked
+            .get()
+            .is_some_and(|t| now.duration_since(t) < Duration::from_secs(1))
+        {
+            return;
+        }
+        iv.settings_checked.set(Some(now));
+        if settings_stamp() == iv.settings_stamp.get() {
+            return;
+        }
+        tracing::info!("the settings changed: starting again with the new ones");
+        iv.state.borrow_mut().take();
+        // The monitor switches may have changed too.
+        if !iv.is_preview.get() {
+            let role = screen_role(self, MainThreadMarker::from(self));
+            iv.role.set(role);
+            iv.enabled.set(role != ScreenRole::Blank);
+        }
+        self.ensure_state();
+    }
+
     /// Create the GPU state on first use, once the view has an area: a view
     /// with none is a "ghost" System Settings makes just to ask for the
     /// Options sheet (and may never destroy), and starts nothing.
@@ -824,6 +894,7 @@ impl DriveyView {
         }
         let mtm = MainThreadMarker::from(self);
         let panorama = if is_preview { None } else { panorama(mtm) };
+        self.ivars().settings_stamp.set(settings_stamp());
         match State::new(self, is_preview, role, panorama, self.backing_size()) {
             Ok(state) => *self.ivars().state.borrow_mut() = Some(state),
             Err(e) => {
@@ -858,6 +929,20 @@ define_class!(
         fn system_will_sleep(&self, _note: &NSNotification) {
             leave_host("will sleep");
         }
+
+        #[unsafe(method(optionsOpened:))]
+        fn options_opened(&self, note: &NSNotification) {
+            // Another host's sheet: ours, if it is still up, saves and goes.
+            let from = note.object().and_then(|o| o.downcast::<NSString>().ok());
+            if from.is_some_and(|pid| pid.to_string() == std::process::id().to_string()) {
+                return;
+            }
+            SHEET.with(|cell| {
+                if let Some(sheet) = cell.borrow().as_ref() {
+                    sheet.save_if_open("a sheet in another host");
+                }
+            });
+        }
     }
 );
 
@@ -873,10 +958,66 @@ thread_local! {
 /// ScreenSaverMinimal and liquid-glass-screensaver both document it; this
 /// is liquid-glass's fix, by way of NoSignal).  The host is disposable:
 /// macOS starts a fresh one for the next run, preview or Options.
+///
+/// Except a host that has served the Options sheet: System Settings keeps
+/// its connection to that one, and when it went away under it ("Legacy
+/// screen saver did terminate", ViewBridge error 17) Options showed
+/// nothing again until System Settings and legacyScreenSaver were
+/// restarted (2026-12-04).
+///
+/// And no host at all while System Settings is open: it may be connected to
+/// any of them, the one drawing its preview too (NoSignal saw the next
+/// Options go to a fresh host and never show after that one quit), and the
+/// hosts cannot be told apart.  So only a run started by idle time, with
+/// System Settings closed, ends with its host.
 fn leave_host(why: &str) {
+    if SERVED_OPTIONS.load(std::sync::atomic::Ordering::Relaxed) {
+        tracing::info!(why, "staying: this host serves the Options sheet");
+        return;
+    }
+    if system_settings_running() {
+        tracing::info!(
+            why,
+            "staying: System Settings is open and may use this host"
+        );
+        return;
+    }
     tracing::info!(why, "leaving the screen saver host process");
     std::process::exit(0);
 }
+
+/// Whether System Settings (still `com.apple.systempreferences`) is running.
+fn system_settings_running() -> bool {
+    objc2_app_kit::NSRunningApplication::runningApplicationsWithBundleIdentifier(
+        &NSString::from_str("com.apple.systempreferences"),
+    )
+    .count()
+        > 0
+}
+
+/// The distributed notification a new Options sheet sends, with this
+/// process's id as its object (sandboxed hosts may send a string, nothing
+/// more), so that other Drivey hosts save and close theirs.
+const OPTIONS_OPENED: &str = "com.kay-dutch.drivey.options-opened";
+
+/// Tell the other Drivey hosts that this one now shows the Options sheet.
+fn announce_options() {
+    let pid = NSString::from_str(&std::process::id().to_string());
+    // SAFETY: a notification name and a string object, as the distributed
+    // centre requires; no user info.
+    unsafe {
+        NSDistributedNotificationCenter::defaultCenter()
+            .postNotificationName_object_userInfo_deliverImmediately(
+                &NSString::from_str(OPTIONS_OPENED),
+                Some(&pid),
+                None,
+                true,
+            );
+    }
+}
+
+/// Whether this process has handed System Settings an Options sheet.
+static SERVED_OPTIONS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Register the process-wide observer for the saver stopping and for sleep
 /// (once; on the main thread).
@@ -904,11 +1045,22 @@ fn watch_lifecycle(mtm: MainThreadMarker) {
                         Some(objc2_app_kit::NSWorkspaceWillSleepNotification),
                         None,
                     );
+                NSDistributedNotificationCenter::defaultCenter().addObserver_selector_name_object(
+                    &this,
+                    sel!(optionsOpened:),
+                    Some(&NSString::from_str(OPTIONS_OPENED)),
+                    None,
+                );
             }
             tracing::info!("watching for the saver stopping and for sleep");
             this
         });
     });
+}
+
+/// The settings file's modification time, if there is one.
+fn settings_stamp() -> Option<std::time::SystemTime> {
+    std::fs::metadata(Settings::path()?).ok()?.modified().ok()
 }
 
 /// Dialog choices for the enums, in popup order.
@@ -946,6 +1098,9 @@ struct SheetIvars {
     look: Retained<NSPopUpButton>,
     /// One per screen, left to right.
     screens: Vec<Retained<NSButton>>,
+    /// The panel the controls moved to when System Settings did not show
+    /// the sheet (see `SettingsSheet::check_shown`).
+    panel: RefCell<Option<Retained<NSPanel>>>,
 }
 
 define_class!(
@@ -962,40 +1117,35 @@ define_class!(
     impl SettingsSheet {
         #[unsafe(method(save:))]
         fn save(&self, _sender: Option<&AnyObject>) {
-            let iv = self.ivars();
-            let index = |popup: &NSPopUpButton| popup.indexOfSelectedItem().max(0) as usize;
-            let level_index = index(&iv.level);
-            let mut settings = Settings {
-                level: match level_index {
-                    0 => RANDOM.to_string(),
-                    i => levels::rotation_names()
-                        .get(i - 1)
-                        .map_or_else(|| DEFAULT_LEVEL.to_string(), |s| s.to_string()),
-                },
-                side: SIDES.get(index(&iv.side)).copied().unwrap_or_default(),
-                camera: MOUNTS.get(index(&iv.camera)).copied().unwrap_or_default(),
-                dashboard: iv.dashboard.state() == NSControlStateValueOn,
-                look: LOOKS.get(index(&iv.look)).copied().unwrap_or_default(),
-                monitors: iv
-                    .screens
-                    .iter()
-                    .map(|b| b.state() == NSControlStateValueOn)
-                    .collect(),
-                ..Settings::default()
-            };
-            settings.set_minutes_index(index(&iv.minutes));
-            settings.set_speed_index(index(&iv.speed));
-            settings.set_cars_index(index(&iv.cars));
-            let settings = settings.normalized();
-            if let Err(e) = settings.save() {
-                tracing::error!(error = %e, "could not save settings");
-            }
+            self.write_settings();
             self.close();
         }
 
         #[unsafe(method(cancel:))]
         fn cancel(&self, _sender: Option<&AnyObject>) {
             self.close();
+        }
+
+        /// A timed look at whether System Settings shows the sheet; `stage`
+        /// is the delay as text.
+        #[unsafe(method(checkShown:))]
+        fn check_shown_selector(&self, stage: &NSString) {
+            self.check_shown(&stage.to_string());
+        }
+
+        /// While the controls are in the panel: close it once System
+        /// Settings has gone.
+        #[unsafe(method(watchPanel:))]
+        fn watch_panel(&self, _sender: Option<&AnyObject>) {
+            if self.ivars().panel.borrow().is_none() {
+                return;
+            }
+            if system_settings_running() {
+                self.perform_later(sel!(watchPanel:), None, 0.5);
+            } else {
+                tracing::info!("System Settings closed: closing the Options panel");
+                self.close();
+            }
         }
 
         #[unsafe(method(levelChanged:))]
@@ -1174,7 +1324,7 @@ impl SettingsSheet {
             180.0,
             y,
             240.0,
-            &strings(&["Normal", "Blueprint"]),
+            &strings(&LOOK_NAMES),
             LOOKS.iter().position(|&l| l == settings.look).unwrap_or(0) as isize,
         );
 
@@ -1229,6 +1379,7 @@ impl SettingsSheet {
             dashboard,
             look,
             screens,
+            panel: RefCell::new(None),
         });
         // SAFETY: NSObject's plain init.
         let this: Retained<Self> = unsafe { msg_send![super(this), init] };
@@ -1306,10 +1457,205 @@ impl SettingsSheet {
         iv.minutes.setEnabled(iv.level.indexOfSelectedItem() == 0);
     }
 
+    /// Write the settings as the controls stand.
+    fn write_settings(&self) {
+        let iv = self.ivars();
+        let index = |popup: &NSPopUpButton| popup.indexOfSelectedItem().max(0) as usize;
+        let level_index = index(&iv.level);
+        let mut settings = Settings {
+            level: match level_index {
+                0 => RANDOM.to_string(),
+                i => levels::rotation_names()
+                    .get(i - 1)
+                    .map_or_else(|| DEFAULT_LEVEL.to_string(), |s| s.to_string()),
+            },
+            side: SIDES.get(index(&iv.side)).copied().unwrap_or_default(),
+            camera: MOUNTS.get(index(&iv.camera)).copied().unwrap_or_default(),
+            dashboard: iv.dashboard.state() == NSControlStateValueOn,
+            look: LOOKS.get(index(&iv.look)).copied().unwrap_or_default(),
+            monitors: iv
+                .screens
+                .iter()
+                .map(|b| b.state() == NSControlStateValueOn)
+                .collect(),
+            ..Settings::default()
+        };
+        settings.set_minutes_index(index(&iv.minutes));
+        settings.set_speed_index(index(&iv.speed));
+        settings.set_cars_index(index(&iv.cars));
+        let settings = settings.normalized();
+        if let Err(e) = settings.save() {
+            tracing::error!(error = %e, "could not save settings");
+        }
+    }
+
+    /// If this sheet is still up, save what it shows and close it, giving
+    /// way to `newer`; returns whether it was up.
+    fn save_if_open(&self, newer: &str) -> bool {
+        let window = self.window();
+        let in_panel = self.ivars().panel.borrow().is_some();
+        if !in_panel && window.sheetParent().is_none() && !window.isVisible() {
+            return false;
+        }
+        tracing::info!(newer, "an Options sheet still up saves and closes");
+        self.write_settings();
+        self.close();
+        true
+    }
+
+    /// Call `selector` on this sheet after `delay` seconds, in every run
+    /// loop mode (the host may be in a modal one).
+    fn perform_later(&self, selector: objc2::runtime::Sel, arg: Option<&AnyObject>, delay: f64) {
+        let modes = NSArray::from_retained_slice(&[NSString::from_str("kCFRunLoopCommonModes")]);
+        // SAFETY: `performSelector:withObject:afterDelay:inModes:` retains
+        // the receiver and the argument until it fires; `selector` is a
+        // method of this class taking one object.
+        unsafe {
+            let _: () = msg_send![
+                self,
+                performSelector: selector,
+                withObject: arg,
+                afterDelay: delay,
+                inModes: &*modes
+            ];
+        }
+    }
+
+    /// Look at the sheet 0.1, 0.6 and 1.5 s after handing it over.
+    fn check_shown_later(&self) {
+        for stage in ["0.1", "0.6", "1.5"] {
+            let delay: f64 = stage.parse().expect("a number");
+            let arg = NSString::from_str(stage);
+            self.perform_later(sel!(checkShown:), Some(&arg), delay);
+        }
+    }
+
+    /// Whether System Settings shows the sheet; at 0.6 s, if it plainly
+    /// does not, move the controls to a panel of our own.
+    ///
+    /// Apple's bug (macOS 26/27; found by NoSignal, after ascii-reef 1.0.6
+    /// and ReMystery): after the screen saver list in System Settings is
+    /// closed and opened again, or another saver picked, `configureSheet`
+    /// is called and the sheet begun in this process, but it never reaches
+    /// System Settings: ViewBridge holds it until the window it is attached
+    /// to is joined to a view over there, which no longer happens.  The
+    /// pending sheet also keeps the Options button dead until System
+    /// Settings restarts.  Ending it frees the button; the panel keeps the
+    /// settings reachable.  Shown means any of: the sheet's own window is
+    /// on screen (a plain host, like the test harness); System Settings
+    /// has an on-screen window of the sheet's size (how macOS 27 shows it,
+    /// between 0.1 and 0.6 s after the click); the sheet reports itself
+    /// visible (true by 0.6 s when shown, false while it hangs).
+    /// `DRIVEY_SHEET_FORCE_PANEL=1` moves it to the panel anyway.
+    fn check_shown(&self, stage: &str) {
+        if self.ivars().panel.borrow().is_some() {
+            return;
+        }
+        let window = self.window();
+        let Some(parent) = window.sheetParent() else {
+            tracing::info!(
+                stage,
+                visible = window.isVisible(),
+                "sheet check: not attached (ended or never begun)"
+            );
+            return;
+        };
+        let size = window.frame().size;
+        let windows = on_screen_windows();
+        let me = i64::from(std::process::id());
+        let ours = windows
+            .iter()
+            .any(|w| w.number == window.windowNumber() as i64);
+        let similar: Vec<String> = windows
+            .iter()
+            .filter(|w| {
+                w.pid != me
+                    && (w.width - size.width).abs() <= 40.0
+                    && (w.height - size.height).abs() <= 60.0
+            })
+            .map(|w| {
+                format!(
+                    "{}[{}] {}x{} layer {}",
+                    w.owner, w.pid, w.width, w.height, w.layer
+                )
+            })
+            .collect();
+        let occluded_visible = window
+            .occlusionState()
+            .contains(NSWindowOcclusionState::Visible);
+        tracing::info!(
+            stage,
+            ours_on_screen = ours,
+            ?similar,
+            visible = window.isVisible(),
+            occluded_visible,
+            parent = parent.windowNumber(),
+            "sheet check"
+        );
+        let forced = std::env::var_os("DRIVEY_SHEET_FORCE_PANEL").is_some();
+        let shown = ours || !similar.is_empty() || occluded_visible;
+        if stage == "0.6" && (forced || !shown) {
+            self.move_to_panel(&parent, &windows);
+        }
+    }
+
+    /// End the pending sheet and show its controls in a floating panel over
+    /// System Settings.
+    fn move_to_panel(&self, parent: &NSWindow, windows: &[WindowInfo]) {
+        let mtm = MainThreadMarker::from(self);
+        let window = self.window();
+        parent.endSheet(&window);
+        window.orderOut(None);
+        let Some(content) = window.contentView() else {
+            return;
+        };
+        window.setContentView(None);
+        let size = content.frame().size;
+        let panel = NSPanel::initWithContentRect_styleMask_backing_defer(
+            NSPanel::alloc(mtm),
+            NSRect::new(NSPoint::new(0.0, 0.0), size),
+            NSWindowStyleMask::Titled | NSWindowStyleMask::NonactivatingPanel,
+            NSBackingStoreType::Buffered,
+            false,
+        );
+        // SAFETY: as for the sheet: the `Retained` owns the panel.
+        unsafe { panel.setReleasedWhenClosed(false) };
+        panel.setTitle(&NSString::from_str("Drivey Options"));
+        panel.setContentView(Some(&content));
+        panel.setFloatingPanel(true);
+        panel.setHidesOnDeactivate(false);
+        // NSModalPanelWindowLevel: above System Settings' own windows.
+        panel.setLevel(8);
+        match system_settings_frame(windows, mtm) {
+            Some(frame) => {
+                let origin = NSPoint::new(
+                    frame.origin.x + (frame.size.width - size.width) / 2.0,
+                    frame.origin.y + (frame.size.height - size.height) / 2.0,
+                );
+                panel.setFrameOrigin(origin);
+            }
+            None => panel.center(),
+        }
+        panel.orderFrontRegardless();
+        panel.makeKeyWindow();
+        tracing::info!(
+            panel = panel.windowNumber(),
+            "System Settings did not show the sheet: ended it and opened the Options panel"
+        );
+        self.ivars().panel.replace(Some(panel));
+        self.perform_later(sel!(watchPanel:), None, 0.5);
+    }
+
     /// End the sheet the way the host began it, so its completion handler
-    /// runs and System Settings can show the sheet again later.  The
-    /// controller stays in `SHEET` until the next click replaces it.
+    /// runs and System Settings can show the sheet again later (or close
+    /// the panel the controls moved to).  The controller stays in `SHEET`
+    /// until the next click replaces it.
     fn close(&self) {
+        if let Some(panel) = self.ivars().panel.take() {
+            panel.orderOut(None);
+            tracing::info!("Options panel closed");
+            return;
+        }
         let window = self.ivars().window.clone();
         let parent = window.sheetParent();
         match &parent {
@@ -1318,6 +1664,102 @@ impl SettingsSheet {
         }
         tracing::info!(had_parent = parent.is_some(), "settings sheet closed");
     }
+}
+
+/// One on-screen window, as the window server describes it.
+#[derive(Debug)]
+struct WindowInfo {
+    number: i64,
+    pid: i64,
+    layer: i64,
+    owner: String,
+    /// Top-left origin, global coordinates of the window server.
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+}
+
+#[link(name = "CoreGraphics", kind = "framework")]
+unsafe extern "C" {
+    /// Returns a CFArray of CFDictionary, owned by the caller.
+    fn CGWindowListCopyWindowInfo(
+        option: u32,
+        relative_to: u32,
+    ) -> *mut NSArray<NSDictionary<NSString, AnyObject>>;
+}
+
+/// The windows on screen now (window bounds and owners need no permission;
+/// titles would, and are not asked for).
+fn on_screen_windows() -> Vec<WindowInfo> {
+    const ON_SCREEN_ONLY: u32 = 1;
+    const EXCLUDE_DESKTOP: u32 = 16;
+    // SAFETY: a "Copy" function: the array is ours to release, which
+    // `Retained::from_raw` takes over; CFArray and NSArray are toll-free
+    // bridged, as are the dictionaries, strings and numbers inside.
+    let Some(list) = (unsafe {
+        Retained::from_raw(CGWindowListCopyWindowInfo(
+            ON_SCREEN_ONLY | EXCLUDE_DESKTOP,
+            0,
+        ))
+    }) else {
+        return Vec::new();
+    };
+    let number = |d: &NSDictionary<NSString, AnyObject>, key: &str| -> f64 {
+        d.objectForKey(&NSString::from_str(key))
+            .and_then(|o| o.downcast::<NSNumber>().ok())
+            .map_or(0.0, |n| n.doubleValue())
+    };
+    list.iter()
+        .map(|d| {
+            let bounds = d
+                .objectForKey(&NSString::from_str("kCGWindowBounds"))
+                .and_then(|o| o.downcast::<NSDictionary>().ok());
+            // SAFETY: the bounds dictionary maps the strings X, Y, Width and
+            // Height to numbers.
+            let bounds: Option<Retained<NSDictionary<NSString, AnyObject>>> =
+                bounds.map(|b| unsafe { Retained::cast_unchecked(b) });
+            let edge = |key: &str| bounds.as_ref().map_or(0.0, |b| number(b, key));
+            WindowInfo {
+                number: number(&d, "kCGWindowNumber") as i64,
+                pid: number(&d, "kCGWindowOwnerPID") as i64,
+                layer: number(&d, "kCGWindowLayer") as i64,
+                owner: d
+                    .objectForKey(&NSString::from_str("kCGWindowOwnerName"))
+                    .and_then(|o| o.downcast::<NSString>().ok())
+                    .map_or_else(String::new, |s| s.to_string()),
+                x: edge("X"),
+                y: edge("Y"),
+                width: edge("Width"),
+                height: edge("Height"),
+            }
+        })
+        .collect()
+}
+
+/// System Settings' main window, in AppKit screen coordinates.
+fn system_settings_frame(windows: &[WindowInfo], mtm: MainThreadMarker) -> Option<NSRect> {
+    let pids: Vec<i64> =
+        objc2_app_kit::NSRunningApplication::runningApplicationsWithBundleIdentifier(
+            &NSString::from_str("com.apple.systempreferences"),
+        )
+        .iter()
+        .map(|app| {
+            // SAFETY: `processIdentifier` takes nothing and returns a pid_t.
+            let pid: i32 = unsafe { msg_send![&*app, processIdentifier] };
+            i64::from(pid)
+        })
+        .collect();
+    let main = windows
+        .iter()
+        .filter(|w| w.layer == 0 && pids.contains(&w.pid))
+        .max_by(|a, b| (a.width * a.height).total_cmp(&(b.width * b.height)))?;
+    // The window server counts down from the top of the first screen.
+    let top = NSScreen::screens(mtm).iter().next()?.frame().size.height;
+    Some(NSRect::new(
+        NSPoint::new(main.x, top - main.y - main.height),
+        NSSize::new(main.width, main.height),
+    ))
 }
 
 unsafe extern "C" {

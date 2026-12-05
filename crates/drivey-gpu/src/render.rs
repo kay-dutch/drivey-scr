@@ -648,6 +648,7 @@ pub struct Renderer {
     glass_id_pipeline: wgpu::RenderPipeline,
     star_id_pipeline: wgpu::RenderPipeline,
     blueprint_pipeline: wgpu::RenderPipeline,
+    retro_pipeline: wgpu::RenderPipeline,
     ids_layout: wgpu::BindGroupLayout,
     /// Made on the first blueprint frame, remade at a new size.
     ids: Option<IdTarget>,
@@ -856,31 +857,35 @@ impl Renderer {
             bind_group_layouts: &[Some(&bind_layout), Some(&ids_layout)],
             immediate_size: 0,
         });
-        let blueprint_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("blueprint"),
-            layout: Some(&blueprint_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_full"),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            primitive: Default::default(),
-            depth_stencil: None,
-            multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_blueprint"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format,
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
+        let outline_pipeline = |label: &str, fs: &str| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&blueprint_layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_full"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                primitive: Default::default(),
+                depth_stencil: None,
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some(fs),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format,
+                        blend: None,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let blueprint_pipeline = outline_pipeline("blueprint", "fs_blueprint");
+        let retro_pipeline = outline_pipeline("retro", "fs_retro");
         let (msaa_view, depth_view) = attachments(device, format, width, height);
         Renderer {
             format,
@@ -891,6 +896,7 @@ impl Renderer {
             glass_id_pipeline,
             star_id_pipeline,
             blueprint_pipeline,
+            retro_pipeline,
             ids_layout,
             ids: None,
             // World, sky, the default number of cars and the dashboard parts.
@@ -1025,7 +1031,7 @@ impl Renderer {
             .upload(&gpu.device, &gpu.queue, &self.bind_layout);
         match frame.look {
             Look::Normal => self.draw_normal(gpu, scene, frame, target, &at),
-            Look::Blueprint => self.draw_blueprint(gpu, scene, frame, target, &at),
+            Look::Blueprint | Look::Retro => self.draw_outlines(gpu, scene, frame, target, &at),
         }
     }
 
@@ -1125,7 +1131,7 @@ impl Renderer {
     /// pale on Prussian blue.  See-through pieces go into a texture of
     /// their own, behind solid ones but hiding nothing, so both outlines
     /// show (Drivey.js left them out, and the Star Gate with them).
-    fn draw_blueprint(
+    fn draw_outlines(
         &mut self,
         gpu: &Gpu,
         scene: &Scene,
@@ -1205,7 +1211,10 @@ impl Renderer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            pass.set_pipeline(&self.blueprint_pipeline);
+            pass.set_pipeline(match frame.look {
+                Look::Retro => &self.retro_pipeline,
+                _ => &self.blueprint_pipeline,
+            });
             // The world's uniforms, for the fade between levels.
             pass.set_bind_group(0, &self.uniforms.bind_group, &[at.world]);
             pass.set_bind_group(1, &ids.bind_group, &[]);

@@ -43,10 +43,16 @@ pub enum Look {
     /// Pale outlines of every piece on Prussian blue, no sky (Drivey.js's
     /// wireframe effect).
     Blueprint,
+    /// A green vector display: every edge and crease in glowing lines,
+    /// hidden lines removed, the other cars in red.
+    Retro,
 }
 
 /// The looks in dialog order.
-pub const LOOKS: [Look; 2] = [Look::Normal, Look::Blueprint];
+pub const LOOKS: [Look; 3] = [Look::Normal, Look::Blueprint, Look::Retro];
+
+/// What the dialogs call the looks, in [`LOOKS`] order.
+pub const LOOK_NAMES: [&str; 3] = ["Normal", "Blueprint", "Retro wireframe"];
 
 /// Everything the settings dialog edits.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -302,7 +308,7 @@ impl Settings {
              #   speed     cruise speed in mph on the usual levels\n\
              #   cars      other cars on the road\n\
              #   dashboard true or false\n\
-             #   look      \"normal\" or \"blueprint\"\n\
+             #   look      \"normal\", \"blueprint\" or \"retro\"\n\
              #   fps       frames per second (0 = every vsync)\n\
              #   monitors  [true, false, ...] per screen left to right (missing = on)\n\n{body}"
         ))
@@ -361,6 +367,10 @@ mod tests {
         assert_eq!(
             Settings::parse("look = \"blueprint\"").unwrap().look,
             Look::Blueprint
+        );
+        assert_eq!(
+            Settings::parse("look = \"retro\"").unwrap().look,
+            Look::Retro
         );
     }
 

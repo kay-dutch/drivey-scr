@@ -36,6 +36,8 @@ pub enum LookArg {
     Normal,
     /// Pale outlines on Prussian blue.
     Blueprint,
+    /// A green vector display.
+    Retro,
 }
 
 impl From<LookArg> for Look {
@@ -43,6 +45,7 @@ impl From<LookArg> for Look {
         match l {
             LookArg::Normal => Look::Normal,
             LookArg::Blueprint => Look::Blueprint,
+            LookArg::Retro => Look::Retro,
         }
     }
 }

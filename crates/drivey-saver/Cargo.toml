@@ -19,8 +19,8 @@ anyhow.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 objc2 = "0.6"
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSObject", "NSGeometry", "NSCoder", "NSDate", "NSString", "NSArray", "NSEnumerator", "NSURL", "NSNotification", "NSDistributedNotificationCenter"] }
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSView", "NSResponder", "NSGraphicsContext", "NSGraphics", "NSColor", "NSWindow", "NSScreen", "NSButton", "NSControl", "NSCell", "NSButtonCell", "NSPopUpButton", "NSMenu", "NSTextField", "NSUserInterfaceValidation", "NSBitmapImageRep", "NSImageRep", "NSGraphics", "NSWorkspace", "NSFont", "NSText", "objc2-core-foundation", "objc2-quartz-core"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSObject", "NSGeometry", "NSCoder", "NSDate", "NSString", "NSArray", "NSEnumerator", "NSURL", "NSNotification", "NSDistributedNotificationCenter", "NSDictionary", "NSValue"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSView", "NSResponder", "NSGraphicsContext", "NSGraphics", "NSColor", "NSWindow", "NSPanel", "NSScreen", "NSButton", "NSControl", "NSCell", "NSButtonCell", "NSPopUpButton", "NSMenu", "NSTextField", "NSUserInterfaceValidation", "NSBitmapImageRep", "NSImageRep", "NSGraphics", "NSWorkspace", "NSFont", "NSText", "NSRunningApplication", "objc2-core-foundation", "objc2-quartz-core"] }
 objc2-screen-saver = { version = "0.3", default-features = false, features = ["std", "ScreenSaverView", "objc2-app-kit"] }
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFBase", "CFDictionary", "CFNumber", "CFString", "CFCGTypes"] }
 objc2-io-surface = { version = "0.3", default-features = false, features = ["std", "IOSurfaceRef", "IOSurfaceTypes", "libc", "objc2-core-foundation"] }

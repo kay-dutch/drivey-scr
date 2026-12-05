@@ -8,6 +8,7 @@
 //   DRIVEY_SAVER_SNAPSHOT=/tmp/saver.png /tmp/saver-host dist/Drivey.saver 6   # seconds
 //   SAVER_HOST_ROUNDS=3 SAVER_HOST_SAVE=1 /tmp/saver-host ...  # Options three times
 //   SAVER_HOST_DRAW_ONLY=1 /tmp/saver-host ...  # redraws only, no startAnimation
+//   SAVER_HOST_HOLD=8 /tmp/saver-host ...  # show the sheet, press nothing for 8 s
 //
 import AppKit
 import ScreenSaver
@@ -60,6 +61,9 @@ let env = ProcessInfo.processInfo.environment
 let rounds = max(Int(env["SAVER_HOST_ROUNDS"] ?? "1") ?? 1, 1)
 let dropView = env["SAVER_HOST_DROP_VIEW"] == "1" || rounds > 1
 let save = env["SAVER_HOST_SAVE"] == "1"
+// SAVER_HOST_HOLD=N: show one sheet and press nothing for N seconds (another
+// host opening Options should make it save and close); exit 0 if it ended.
+let hold = Double(env["SAVER_HOST_HOLD"] ?? "")
 var ended = 0
 
 func exerciseSheet(_ round: Int) {
@@ -81,6 +85,15 @@ func exerciseSheet(_ round: Int) {
     window.beginSheet(sheet) { _ in
         ended += 1
         print("round \(round): sheet ended")
+    }
+    if let hold = hold {
+        print("holding the sheet for \(hold)s")
+        DispatchQueue.main.asyncAfter(deadline: .now() + hold) {
+            print("held sheet ended: \(ended == 1)")
+            view.stopAnimation()
+            exit(ended == 1 ? 0 : 1)
+        }
+        return
     }
     DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
         print("round \(round): attached and visible: \(sheet.sheetParent != nil && sheet.isVisible)")

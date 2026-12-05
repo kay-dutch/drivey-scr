@@ -8,7 +8,7 @@ use anyhow::Result;
 use drivey_core::camera::Mount;
 use drivey_core::car::DrivingSide;
 use drivey_core::levels;
-use drivey_core::settings::{CARS_CHOICES, LOOKS, RANDOM, SPEED_CHOICES, Settings};
+use drivey_core::settings::{CARS_CHOICES, LOOK_NAMES, LOOKS, RANDOM, SPEED_CHOICES, Settings};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
     CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, COLOR_BTNFACE, CreateFontW, DEFAULT_CHARSET,
@@ -616,10 +616,7 @@ pub fn run(parent: Option<isize>) -> Result<bool> {
     unsafe { SendMessageW(dashboard, BM_SETCHECK, usize::from(settings.dashboard), 0) };
     y += 30;
     label("Look", y);
-    let look_items: Vec<String> = ["Normal", "Blueprint"]
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
+    let look_items: Vec<String> = LOOK_NAMES.iter().map(|s| s.to_string()).collect();
     let look_selected = LOOKS.iter().position(|l| *l == settings.look).unwrap_or(0);
     let look = combo(ID_LOOK, y, &look_items, look_selected);
     y += ROW;
