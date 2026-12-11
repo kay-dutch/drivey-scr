@@ -1096,7 +1096,11 @@ struct SheetIvars {
     cars: Retained<NSPopUpButton>,
     dashboard: Retained<NSButton>,
     look: Retained<NSPopUpButton>,
-    /// One per screen, left to right.
+    /// One per screen, left to right, toggling freely: ticking the first
+    /// again whenever all were off made "screen 2 only" unreachable from
+    /// "screen 1 only" (found in NoSignal, 2026-12-10).  All off is
+    /// saved as is; the saver then runs on the first screen
+    /// (`ScreenRole::assign`), as NoSignal's sheet does.
     screens: Vec<Retained<NSButton>>,
     /// The panel the controls moved to when System Settings did not show
     /// the sheet (see `SettingsSheet::check_shown`).
@@ -1153,10 +1157,6 @@ define_class!(
             self.update_minutes();
         }
 
-        #[unsafe(method(screenToggled:))]
-        fn screen_toggled(&self, _sender: Option<&AnyObject>) {
-            self.keep_one_screen();
-        }
 
         #[unsafe(method(patreon:))]
         fn patreon(&self, _sender: Option<&AnyObject>) {
@@ -1344,7 +1344,7 @@ impl SettingsSheet {
                 } else {
                     (i + 1).to_string()
                 };
-                // SAFETY: no target yet; it is set once `this` exists.
+                // SAFETY: no target or action; the state is read back on save.
                 let b = unsafe {
                     NSButton::checkboxWithTitle_target_action(
                         &NSString::from_str(&title),
@@ -1388,10 +1388,6 @@ impl SettingsSheet {
         unsafe {
             this.ivars().level.setTarget(Some(&this));
             this.ivars().level.setAction(Some(sel!(levelChanged:)));
-            for b in &this.ivars().screens {
-                b.setTarget(Some(&this));
-                b.setAction(Some(sel!(screenToggled:)));
-            }
         }
         this.update_minutes();
 
@@ -1439,16 +1435,6 @@ impl SettingsSheet {
 
     fn window(&self) -> Retained<NSWindow> {
         self.ivars().window.clone()
-    }
-
-    /// Every screen off is not allowed: the first comes back on.
-    fn keep_one_screen(&self) {
-        let screens = &self.ivars().screens;
-        if !screens.iter().any(|b| b.state() == NSControlStateValueOn)
-            && let Some(first) = screens.first()
-        {
-            first.setState(NSControlStateValueOn);
-        }
     }
 
     /// Minutes per level only matter when the level is random.
