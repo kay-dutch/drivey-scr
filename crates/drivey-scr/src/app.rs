@@ -50,16 +50,17 @@ pub struct Options {
 }
 
 impl Options {
-    /// Whether screen `index` (left to right) is switched on.
-    fn monitor_on(&self, index: usize) -> bool {
-        self.monitors.get(index).copied().unwrap_or(true)
+    /// Which of `count` screens run it (`settings::screens_on`: the
+    /// switches, the first when none of these is on); the roles and the
+    /// windows both come from this one list, or a screen could get the
+    /// middle role and no window ("2 and 3" ticked on one screen).
+    fn screens_on(&self, count: usize) -> Vec<bool> {
+        drivey_core::settings::screens_on(&self.monitors, count)
     }
 
-    /// Roles for `count` screens whose primary is `primary`, honouring
-    /// the monitor switches.
-    fn roles(&self, count: usize, primary: usize) -> Vec<ScreenRole> {
-        let on: Vec<bool> = (0..count).map(|i| self.monitor_on(i)).collect();
-        ScreenRole::assign(&on, primary)
+    /// Roles for screens switched on as `on`, the primary being `primary`.
+    fn roles(on: &[bool], primary: usize) -> Vec<ScreenRole> {
+        ScreenRole::assign(on, primary)
     }
 }
 
@@ -243,7 +244,8 @@ impl App {
                     .primary_monitor()
                     .and_then(|p| monitors.iter().position(|m| m.position() == p.position()))
                     .unwrap_or(0);
-                let roles = self.options.roles(monitors.len(), primary);
+                let on = self.options.screens_on(monitors.len());
+                let roles = Options::roles(&on, primary);
                 tracing::info!(screens = monitors.len(), primary, ?roles, "screens");
                 // A screen switched off gets no window at all: the desktop
                 // stays visible and usable there (the owner's users watch
@@ -253,7 +255,7 @@ impl App {
                     .iter()
                     .zip(roles)
                     .enumerate()
-                    .filter(|(i, _)| self.options.monitor_on(*i))
+                    .filter(|(i, _)| on[*i])
                     .map(|(_, (m, role))| {
                         let attrs = Window::default_attributes()
                             .with_title("Drivey")
@@ -275,10 +277,11 @@ impl App {
             }
             Mode::Test(n) => {
                 let (w, h) = (480u32, 300u32);
-                let roles = self.options.roles(*n, *n / 2);
+                let on = self.options.screens_on(*n);
+                let roles = Options::roles(&on, *n / 2);
                 (0..*n)
                     .zip(roles)
-                    .filter(|(i, _)| self.options.monitor_on(*i))
+                    .filter(|(i, _)| on[*i])
                     .map(|(i, role)| {
                         let attrs = Window::default_attributes()
                             .with_visible(false)

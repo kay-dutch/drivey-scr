@@ -8,7 +8,9 @@ use anyhow::Result;
 use drivey_core::camera::Mount;
 use drivey_core::car::DrivingSide;
 use drivey_core::levels;
-use drivey_core::settings::{CARS_CHOICES, LOOK_NAMES, LOOKS, RANDOM, SPEED_CHOICES, Settings};
+use drivey_core::settings::{
+    CARS_CHOICES, LOOK_NAMES, LOOKS, RANDOM, SPEED_CHOICES, Settings, with_boxes,
+};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
     CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, COLOR_BTNFACE, CreateFontW, DEFAULT_CHARSET,
@@ -193,7 +195,7 @@ impl Dialog {
         s.dashboard =
             unsafe { SendMessageW(self.dashboard, BM_GETCHECK, 0, 0) } as usize == CHECKED;
         s.look = LOOKS.get(pick(self.look)).copied().unwrap_or_default();
-        s.monitors = self.screens_on();
+        s.monitors = with_boxes(&self.settings.monitors, &self.screens_on());
         s.normalized()
     }
 
@@ -204,14 +206,6 @@ impl Dialog {
             // SAFETY: live checkboxes of this dialog.
             .map(|&c| unsafe { SendMessageW(c, BM_GETCHECK, 0, 0) } as usize == CHECKED)
             .collect()
-    }
-
-    /// Whether at least one screen is ticked (Save needs one).  The boxes
-    /// toggle freely: ticking the first again whenever all were off made
-    /// "screen 2 only" unreachable from "screen 1 only" without ticking 2
-    /// first (found in NoSignal, 2026-12-10).
-    fn any_screen_on(&self) -> bool {
-        self.screens.is_empty() || self.screens_on().iter().any(|&on| on)
     }
 
     /// Minutes per level only matter when the level is random.
@@ -268,16 +262,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     }
                 }
                 (id, _) if i32::from(id) == IDOK => {
-                    if state.is_some_and(|d| !d.any_screen_on()) {
-                        let (text, title) = (
-                            wide("Tick at least one screen: the saver needs somewhere to run."),
-                            wide("Drivey"),
-                        );
-                        // SAFETY: NUL-terminated strings.
-                        unsafe {
-                            MessageBoxW(hwnd, text.as_ptr(), title.as_ptr(), MB_OK | MB_ICONERROR);
-                        }
-                    } else if let Some(d) = state {
+                    // Save always saves, whatever the screen boxes say:
+                    // they tick freely, and none ticked is saved as the
+                    // first on (`Settings::normalized`).  The owner's rule
+                    // for all his savers (2026-12-11); refusing with a
+                    // message still left users stuck.
+                    if let Some(d) = state {
                         let settings = d.read();
                         match settings.save() {
                             Ok(()) => {

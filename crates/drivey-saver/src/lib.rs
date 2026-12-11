@@ -99,7 +99,7 @@ fn screen_roles(view: &NSView, mtm: MainThreadMarker) -> Option<(Vec<ScreenRole>
         .position(|s| s.frame().origin == origin)
         .unwrap_or(0);
     let settings = Settings::load();
-    let on: Vec<bool> = (0..screens.len()).map(|i| settings.monitor_on(i)).collect();
+    let on = settings.screens_on(screens.len());
     Some((ScreenRole::assign(&on, primary), mine))
 }
 
@@ -113,7 +113,7 @@ fn panorama(mtm: MainThreadMarker) -> Option<Panorama> {
         .position(|s| s.frame().origin.x == 0.0 && s.frame().origin.y == 0.0)
         .unwrap_or(0);
     let settings = Settings::load();
-    let on: Vec<bool> = (0..screens.len()).map(|i| settings.monitor_on(i)).collect();
+    let on = settings.screens_on(screens.len());
     let roles = ScreenRole::assign(&on, primary);
     let aspect = |role: ScreenRole| {
         roles.iter().position(|&r| r == role).map(|i| {
@@ -1459,11 +1459,14 @@ impl SettingsSheet {
             camera: MOUNTS.get(index(&iv.camera)).copied().unwrap_or_default(),
             dashboard: iv.dashboard.state() == NSControlStateValueOn,
             look: LOOKS.get(index(&iv.look)).copied().unwrap_or_default(),
-            monitors: iv
-                .screens
-                .iter()
-                .map(|b| b.state() == NSControlStateValueOn)
-                .collect(),
+            // Screens not connected now keep their switches.
+            monitors: drivey_core::settings::with_boxes(
+                &Settings::load().monitors,
+                &iv.screens
+                    .iter()
+                    .map(|b| b.state() == NSControlStateValueOn)
+                    .collect::<Vec<_>>(),
+            ),
             ..Settings::default()
         };
         settings.set_minutes_index(index(&iv.minutes));

@@ -54,6 +54,34 @@ pub const LOOKS: [Look; 3] = [Look::Normal, Look::Blueprint, Look::Retro];
 /// What the dialogs call the looks, in [`LOOKS`] order.
 pub const LOOK_NAMES: [&str; 3] = ["Normal", "Blueprint", "Retro wireframe"];
 
+/// Which of the `connected` screens (left to right) run the saver: their
+/// switches (a screen past the end of `switches` is on), and when none of
+/// them is on, the first.  Ticked screens need not be connected now ("2
+/// and 3" on a laptop alone): something must still show.  Every caller
+/// takes its roles and its windows from this one list (the owner's rule
+/// for all his savers, 2026-12-11).
+pub fn screens_on(switches: &[bool], connected: usize) -> Vec<bool> {
+    let mut on: Vec<bool> = (0..connected)
+        .map(|i| switches.get(i).copied().unwrap_or(true))
+        .collect();
+    if !on.iter().any(|&o| o)
+        && let Some(first) = on.first_mut()
+    {
+        *first = true;
+    }
+    on
+}
+
+/// The switches after a dialog's Save: the first `boxes.len()` (the screens
+/// connected now, which have boxes) as ticked, the rest (screens not
+/// connected now) kept, so "2 and 3" chosen at a desk survives a Save made
+/// on the laptop alone.
+pub fn with_boxes(switches: &[bool], boxes: &[bool]) -> Vec<bool> {
+    let mut out = boxes.to_vec();
+    out.extend(switches.iter().skip(boxes.len()));
+    out
+}
+
 /// Everything the settings dialog edits.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -206,6 +234,11 @@ impl Settings {
     /// Whether screen `index` (left to right) runs it.
     pub fn monitor_on(&self, index: usize) -> bool {
         self.monitors.get(index).copied().unwrap_or(true)
+    }
+
+    /// Which of the `connected` screens run it (see [`screens_on`]).
+    pub fn screens_on(&self, connected: usize) -> Vec<bool> {
+        screens_on(&self.monitors, connected)
     }
 
     /// Whether levels rotate at random.
@@ -372,6 +405,47 @@ mod tests {
             Settings::parse("look = \"retro\"").unwrap().look,
             Look::Retro
         );
+    }
+
+    #[test]
+    fn screens_tick_freely_and_something_always_shows() {
+        // The on-list for "2 and 3" with 1, 3, 4 and no screens connected.
+        let ticked = [false, true, true];
+        assert_eq!(screens_on(&ticked, 1), vec![true]);
+        assert_eq!(screens_on(&ticked, 3), vec![false, true, true]);
+        assert_eq!(screens_on(&ticked, 4), vec![false, true, true, true]);
+        assert!(screens_on(&ticked, 0).is_empty());
+        assert_eq!(screens_on(&[], 2), vec![true, true]);
+        // A Save on the laptop alone keeps the desk's choice for screens 2
+        // and 3, and the laptop still shows the drive.
+        let saved = with_boxes(&ticked, &[false]);
+        assert_eq!(saved, vec![false, true, true]);
+        assert_eq!(screens_on(&saved, 1), vec![true]);
+        assert_eq!(screens_on(&saved, 3), vec![false, true, true]);
+        assert_eq!(
+            with_boxes(&ticked, &[true, false, true, false]),
+            vec![true, false, true, false]
+        );
+        assert_eq!(with_boxes(&[], &[false, true]), vec![false, true]);
+        // All off saves the first on; "2 only" stays "2 only" through a save
+        // and a load.
+        let dir = std::env::temp_dir().join(format!("drivey-screens-test-{}", std::process::id()));
+        let path = dir.join("settings.toml");
+        let all_off = Settings {
+            monitors: vec![false, false],
+            ..Settings::default()
+        };
+        all_off.save_to(&path).unwrap();
+        assert_eq!(Settings::load_from(&path).monitors, vec![true, false]);
+        let second_only = Settings {
+            monitors: vec![false, true],
+            ..Settings::default()
+        };
+        second_only.save_to(&path).unwrap();
+        let back = Settings::load_from(&path);
+        assert_eq!(back.monitors, vec![false, true]);
+        assert_eq!(back.screens_on(2), vec![false, true]);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
