@@ -613,6 +613,11 @@ pub fn run(parent: Option<isize>) -> Result<bool> {
     label("Screens", y);
     // One checkbox per screen, left to right, the primary marked; four
     // to a row.
+    // Each row laid out end to end by the boxes' real widths: at a fixed
+    // 62-pixel pitch the 90-wide "(main)" box covered the next one, and
+    // Windows gave that one's clicks to the first (found in Matrix Dreams,
+    // 2026-12-12).  Four fit in the 254-pixel control column.
+    let mut next_x = control_x;
     let screens: Vec<HWND> = all
         .iter()
         .enumerate()
@@ -622,15 +627,21 @@ pub fn run(parent: Option<isize>) -> Result<bool> {
             } else {
                 (i + 1).to_string()
             };
-            let (col, row) = (i % 4, i / 4);
+            let row = i / 4;
+            if i % 4 == 0 {
+                next_x = control_x;
+            }
+            let width = if m.primary { 90 } else { 46 };
+            let x = next_x;
+            next_x += width + 6;
             let c = child(
                 "BUTTON",
                 &title,
                 BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP,
                 ID_SCREEN + i as u16,
-                control_x + col as i32 * 62,
+                x,
                 y + 6 + row as i32 * 22,
-                if m.primary { 90 } else { 58 },
+                width,
                 20,
             );
             // SAFETY: a live checkbox.

@@ -1337,6 +1337,10 @@ impl SettingsSheet {
             .iter()
             .position(|s| s.frame().origin.x == 0.0 && s.frame().origin.y == 0.0)
             .unwrap_or(0);
+        // Each row laid out end to end by the boxes' own widths: at a fixed
+        // 62-point pitch the 90-wide "(main)" box covered the next one
+        // (found in Matrix Dreams, 2026-12-12).
+        let mut next_x = 180.0;
         let screens: Vec<Retained<NSButton>> = (0..all.len().max(1))
             .map(|i| {
                 let title = if i == primary {
@@ -1353,11 +1357,17 @@ impl SettingsSheet {
                         mtm,
                     )
                 };
-                let (col, row) = (i % 4, i / 4);
+                let row = i / 4;
+                if i % 4 == 0 {
+                    next_x = 180.0;
+                }
+                b.sizeToFit();
+                let width = b.frame().size.width.ceil();
                 b.setFrame(NSRect::new(
-                    NSPoint::new(180.0 + col as f64 * 62.0, y - row as f64 * 24.0),
-                    NSSize::new(if i == primary { 90.0 } else { 60.0 }, 26.0),
+                    NSPoint::new(next_x, y - row as f64 * 24.0),
+                    NSSize::new(width, 26.0),
                 ));
+                next_x += width + 8.0;
                 b.setState(if settings.monitor_on(i) {
                     NSControlStateValueOn
                 } else {
