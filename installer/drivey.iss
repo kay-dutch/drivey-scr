@@ -80,9 +80,14 @@ Root: HKCU; Subkey: "Control Panel\Desktop"; ValueType: string; ValueName: "Scre
 Root: HKCU; Subkey: "Control Panel\Desktop"; ValueType: string; ValueName: "ScreenSaveTimeOut"; ValueData: "600";              Tasks: activate; Flags: createvalueifdoesntexist
 
 [Run]
+; No shellexec: Setup is a 32-bit program, and only without shellexec
+; does Inno turn {sys} into the 64-bit System32. With it, Windows hands
+; a 32-bit process SysWOW64\control.exe, whose screen saver dialog lists
+; only SysWOW64's savers and cannot see Drivey: an empty dialog.
+; postinstall runs it as the user who started Setup.
 Filename: "{sys}\control.exe"; Parameters: "desk.cpl,,1"; \
   Description: "Open the screen saver settings"; \
-  Flags: nowait postinstall skipifsilent shellexec
+  Flags: nowait postinstall skipifsilent
 
 [UninstallDelete]
 ; The settings file in %AppData%\Drivey is the user's and stays. The log
