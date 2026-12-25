@@ -35,7 +35,11 @@ original level built in.
 
 **Windows:** run `Drivey-Setup-x.x.x.exe`. It installs for the current user,
 asks for no administrator rights, and offers to make Drivey the active
-screen saver. Windows will say *"unknown publisher"*: click **More info →
+screen saver. Windows lists such a saver only while it is the selected
+one: after picking another, choose **Use Drivey as screen saver** in the
+Start menu to get it back. Choose **Install for all users** at the start
+(it asks for administrator rights) and Drivey stays in the list for good.
+Windows will say *"unknown publisher"*: click **More info →
 Run anyway**. That warning appears for every small free tool that has not
 paid for a signing certificate. Prefer no installer? The zip holds the bare
 `Drivey.scr`; right-click it and choose **Install**.
@@ -88,8 +92,10 @@ screen saver control panel open the same dialog:
 - **Look**: the usual dusk; Blueprint, every piece outlined in pale lines
   on Prussian blue, after Drivey.js's wireframe mode; or Retro wireframe,
   a green vector display with every edge glowing and the other cars in
-  red; or Technicolor, the usual dusk with its colour slowly turning
-  through the rainbow, once every three minutes.
+  red; Technicolor, the usual dusk with its colour slowly turning
+  through the rainbow, once every three minutes; or Time of day, coloured
+  like the sky outside by your computer's clock: dark violet at night,
+  rose at dawn, blue at midday, orange at sunset.
 - **Screens**: one checkbox per monitor, left to right. Untick the ones
   you want to keep using: on Windows the saver leaves them uncovered and
   the mouse works there without ending it; on macOS, where the system

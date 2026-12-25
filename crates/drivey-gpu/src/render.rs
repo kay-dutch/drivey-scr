@@ -426,6 +426,8 @@ pub struct Scene {
     pub tints: Tints,
     /// Clear colour: the ground shade through the palette.
     pub background: [f32; 3],
+    /// The level's ground shade, for palettes other than its own.
+    ground: f64,
 }
 
 impl Scene {
@@ -482,6 +484,7 @@ impl Scene {
                 None
             },
             background: tints.blend(level.ground),
+            ground: level.ground,
             tints,
         }
     }
@@ -1031,7 +1034,9 @@ impl Renderer {
         self.uniforms
             .upload(&gpu.device, &gpu.queue, &self.bind_layout);
         match frame.look {
-            Look::Normal | Look::Technicolor => self.draw_normal(gpu, scene, frame, target, &at),
+            Look::Normal | Look::Technicolor | Look::TimeOfDay => {
+                self.draw_normal(gpu, scene, frame, target, &at)
+            }
             Look::Blueprint | Look::Retro => self.draw_outlines(gpu, scene, frame, target, &at),
         }
     }
@@ -1278,9 +1283,53 @@ fn hue_turn(color: [f32; 3], turns: f32) -> [f32; 3] {
     turned.clamp(glam::Vec3::ZERO, glam::Vec3::ONE).to_array()
 }
 
+/// The light through a day: (local hour, the duotone's full tint, how far
+/// its light end rises toward white), in order, the last wrapping round
+/// to the first.  At night even the brightest shades stay a dim lavender.
+const DAY: [(f32, [f32; 3], f32); 12] = [
+    (1.0, [0.16, 0.09, 0.30], 0.30),  // deep night: dark violet
+    (4.5, [0.18, 0.15, 0.40], 0.40),  // before dawn: indigo
+    (5.75, [0.62, 0.36, 0.55], 0.70), // dawn: mauve
+    (6.5, [0.95, 0.52, 0.42], 0.90),  // sunrise: rose
+    (7.5, [1.0, 0.72, 0.38], 1.0),    // early sun: gold
+    (9.5, [0.62, 0.74, 0.88], 1.0),   // morning: pale blue
+    (13.0, [0.52, 0.72, 1.0], 1.0),   // midday: sky blue
+    (16.5, [0.80, 0.76, 0.56], 1.0),  // afternoon: hazy gold
+    (18.5, [1.0, 0.5, 0.1], 1.0),     // sunset: orange
+    (19.5, [0.80, 0.26, 0.36], 0.85), // dusk: crimson
+    (20.5, [0.42, 0.22, 0.56], 0.60), // twilight: violet
+    (22.0, [0.22, 0.12, 0.38], 0.40), // night: violet
+];
+
+/// The full tint and light end at `hour` (0 to 24, local): an eased blend
+/// between the two [`DAY`] entries either side.
+fn day_light(hour: f32) -> ([f32; 3], [f32; 3]) {
+    let hour = hour.rem_euclid(24.0);
+    let next = DAY.iter().position(|&(h, ..)| h > hour).unwrap_or(0);
+    let prev = (next + DAY.len() - 1) % DAY.len();
+    let (h0, c0, l0) = DAY[prev];
+    let (h1, c1, l1) = DAY[next];
+    let span = (h1 - h0).rem_euclid(24.0);
+    let t = (hour - h0).rem_euclid(24.0) / span;
+    let t = t * t * (3.0 - 2.0 * t);
+    let full: [f32; 3] = std::array::from_fn(|i| c0[i] + (c1[i] - c0[i]) * t);
+    let lift = l0 + (l1 - l0) * t;
+    (full, full.map(|c| c + (1.0 - c) * lift))
+}
+
 /// The palette and background colour `frame` is drawn with: the level's,
-/// turned through the hues over time in the technicolor look.
+/// turned through the hues over time in the technicolor look, or the
+/// sky's colour at this hour in the time-of-day look.
 fn palette(scene: &Scene, frame: &Frame<'_>) -> (Tints, [f32; 3]) {
+    if frame.look == Look::TimeOfDay {
+        let (full, light) = day_light(crate::clock::local_hour());
+        let tints = Tints {
+            full,
+            light,
+            ..scene.tints
+        };
+        return (tints, tints.blend(scene.ground));
+    }
     if frame.look != Look::Technicolor {
         return (scene.tints, scene.background);
     }
@@ -1489,6 +1538,29 @@ mod rank_tests {
         let orange = [1.0, 0.5, 0.1];
         assert!(close(hue_turn(orange, 1.0), orange));
         assert!(!close(hue_turn(orange, 0.5), orange));
+    }
+
+    #[test]
+    fn day_light_follows_the_clock_and_wraps() {
+        let close = |a: [f32; 3], b: [f32; 3]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-5);
+        // On a key hour, its colour; midnight lies between 22:00 and 01:00.
+        for (hour, colour, _) in DAY {
+            assert!(close(day_light(hour).0, colour));
+            assert!(close(day_light(hour + 24.0).0, colour));
+        }
+        // Midnight: dark violet, and even the light end stays dim.
+        let (night, moon) = day_light(0.0);
+        assert!(night[2] > night[0] && night[0] > night[1] && night[2] < 0.4);
+        assert!(moon.iter().all(|&c| c < 0.7));
+        // Noon: the light end is white.
+        assert!(close(day_light(13.0).1, [1.0; 3]));
+        // Continuous across midnight and at every key hour.
+        for hour in (0..2400).map(|m| m as f32 / 100.0) {
+            let (a, b) = (day_light(hour), day_light(hour + 0.01));
+            let near =
+                |x: [f32; 3], y: [f32; 3]| x.iter().zip(y).all(|(p, q)| (p - q).abs() < 0.01);
+            assert!(near(a.0, b.0) && near(a.1, b.1), "{hour}");
+        }
     }
 
     #[test]

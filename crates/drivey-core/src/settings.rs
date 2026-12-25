@@ -49,18 +49,28 @@ pub enum Look {
     /// The duotone silhouettes with the tint's hue slowly turning through
     /// every colour (Drivey.js's technicolor effect).
     Technicolor,
+    /// The duotone silhouettes coloured by the local time of day: dark
+    /// violet at night, rose at dawn, blue by day, orange at sunset.
+    TimeOfDay,
 }
 
 /// The looks in dialog order.
-pub const LOOKS: [Look; 4] = [
+pub const LOOKS: [Look; 5] = [
     Look::Normal,
     Look::Blueprint,
     Look::Retro,
     Look::Technicolor,
+    Look::TimeOfDay,
 ];
 
 /// What the dialogs call the looks, in [`LOOKS`] order.
-pub const LOOK_NAMES: [&str; 4] = ["Normal", "Blueprint", "Retro wireframe", "Technicolor"];
+pub const LOOK_NAMES: [&str; 5] = [
+    "Normal",
+    "Blueprint",
+    "Retro wireframe",
+    "Technicolor",
+    "Time of day",
+];
 
 /// Which of the `connected` screens (left to right) run the saver: their
 /// switches (a screen past the end of `switches` is on), and when none of
@@ -349,7 +359,7 @@ impl Settings {
              #   speed     cruise speed in mph on the usual levels\n\
              #   cars      other cars on the road\n\
              #   dashboard true or false\n\
-             #   look      \"normal\", \"blueprint\", \"retro\" or \"technicolor\"\n\
+             #   look      \"normal\", \"blueprint\", \"retro\", \"technicolor\" or \"time-of-day\"\n\
              #   fps       frames per second (0 = every vsync)\n\
              #   monitors  [true, false, ...] per screen left to right (missing = on)\n\n{body}"
         ))
@@ -416,6 +426,10 @@ mod tests {
         assert_eq!(
             Settings::parse("look = \"technicolor\"").unwrap().look,
             Look::Technicolor
+        );
+        assert_eq!(
+            Settings::parse("look = \"time-of-day\"").unwrap().look,
+            Look::TimeOfDay
         );
     }
 

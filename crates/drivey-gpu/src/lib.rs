@@ -2,6 +2,7 @@
 //! and the loader that turns a level name into meshes and a driving car.
 //! Used by the `drivey-scr` app and by the macOS `.saver` bundle.
 
+pub mod clock;
 pub mod loader;
 pub mod render;
 
