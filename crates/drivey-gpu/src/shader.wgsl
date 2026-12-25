@@ -177,6 +177,11 @@ fn vs_star(@builtin(vertex_index) index: u32, s: StarIn) -> StarOut {
 }
 
 fn ramp(shade: f32) -> vec3<f32> {
+    if shade > 1.0 {
+        // Past the light end toward white: the night sky's lights, which
+        // must show even where the palette's light end is a dim violet.
+        return mix(u.light_tint.rgb, vec3<f32>(1.0), min(shade - 1.0, 1.0));
+    }
     if shade < 0.5 {
         return mix(u.dark_tint.rgb, u.full_tint.rgb, shade * 2.0);
     }
@@ -473,6 +478,13 @@ struct StreakIn {
     @location(3) shade: f32,
     @location(4) alpha: f32,
     @location(5) min_pixels: f32,
+    // Width and opacity at the second end (the first end's are size and
+    // alpha), and how soft the edge is: 0 a one-pixel edge and round
+    // ends, 1 fading across the whole half width and flat ends (for
+    // strokes joined end to end).
+    @location(6) size_b: f32,
+    @location(7) alpha_b: f32,
+    @location(8) soft: f32,
 };
 
 struct StreakOut {
@@ -480,8 +492,9 @@ struct StreakOut {
     // Pixels along the line from its first end, and across it.
     @location(0) @interpolate(linear) local: vec2<f32>,
     @location(1) @interpolate(flat) shade: f32,
-    @location(2) @interpolate(flat) alpha: f32,
-    @location(3) @interpolate(flat) half_width: f32,
+    // Half widths in pixels and opacities at the two ends.
+    @location(2) @interpolate(flat) ends: vec4<f32>,
+    @location(3) @interpolate(flat) soft: f32,
     @location(4) @interpolate(flat) span: f32,
 };
 
@@ -510,9 +523,10 @@ fn vs_streak(@builtin(vertex_index) index: u32, s: StreakIn) -> StreakOut {
     let sa = ca.xy / ca.w * to_pixels;
     let sb = cb.xy / cb.w * to_pixels;
     let focal = u.projection[1][1] * 0.5 * u.resolution.y;
-    let width = s.size * focal / min(ca.w, cb.w);
-    let shown = max(width, s.min_pixels);
-    let half_width = shown * 0.5;
+    let width_a = s.size * focal / ca.w;
+    let width_b = s.size_b * focal / cb.w;
+    let shown_a = max(width_a, s.min_pixels);
+    let shown_b = max(width_b, s.min_pixels);
     var dir = sb - sa;
     let span = length(dir);
     if span > 1e-3 {
@@ -528,13 +542,24 @@ fn vs_streak(@builtin(vertex_index) index: u32, s: StreakIn) -> StreakOut {
     let c = corners[index];
     let at_b = c.x > 0.0;
     let end = select(ca, cb, at_b);
-    let base = select(sa - dir * half_width, sb + dir * half_width, at_b);
+    let half_a = shown_a * 0.5;
+    let half_b = shown_b * 0.5;
+    let half_width = select(half_a, half_b, at_b);
+    // Round ends stick out by the half width; soft strokes end flat.
+    let cap = select(half_width, 0.0, s.soft > 0.0);
+    let base = select(sa - dir * cap, sb + dir * cap, at_b);
     let pixel = base + across * half_width * c.y;
     out.clip = vec4<f32>(pixel / to_pixels * end.w, end.z, end.w);
-    out.local = vec2<f32>(select(-half_width, span + half_width, at_b), c.y * half_width);
+    out.local = vec2<f32>(select(-cap, span + cap, at_b), c.y * half_width);
     out.shade = s.shade;
-    out.alpha = s.alpha * min(1.0, width / shown);
-    out.half_width = half_width;
+    // Thinner than its least pixels: fainter instead.
+    out.ends = vec4<f32>(
+        half_a,
+        half_b,
+        s.alpha * min(1.0, width_a / shown_a),
+        s.alpha_b * min(1.0, width_b / shown_b),
+    );
+    out.soft = s.soft;
     out.span = span;
     return out;
 }
@@ -542,8 +567,12 @@ fn vs_streak(@builtin(vertex_index) index: u32, s: StreakIn) -> StreakOut {
 @fragment
 fn fs_streak(in: StreakOut) -> @location(0) vec4<f32> {
     let along = clamp(in.local.x, 0.0, in.span);
+    let t = select(0.0, along / in.span, in.span > 1e-3);
+    let half_width = mix(in.ends.x, in.ends.y, t);
+    let alpha = mix(in.ends.z, in.ends.w, t);
     let d = length(vec2<f32>(in.local.x - along, in.local.y));
-    let cover = 1.0 - smoothstep(in.half_width - 1.0, in.half_width, d);
+    let edge = max(1.0, in.soft * half_width);
+    let cover = 1.0 - smoothstep(half_width - edge, half_width, d);
     let color = mix(ramp(in.shade), u.background.rgb, u.params.z);
-    return vec4<f32>(color, in.alpha * cover);
+    return vec4<f32>(color, alpha * cover);
 }

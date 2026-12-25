@@ -312,6 +312,38 @@ pub struct Streak {
     pub alpha: f32,
     /// Never thinner than this many pixels (fainter instead).
     pub min_pixels: f32,
+    /// Width at `b`, metres (`size` is the width at `a`).
+    pub size_b: f32,
+    /// Opacity at `b` (`alpha` is the opacity at `a`).
+    pub alpha_b: f32,
+    /// How soft the edge is: 0 a one-pixel edge and round ends, 1 fading
+    /// across the whole half width, with flat ends so strokes can join.
+    pub soft: f32,
+}
+
+impl Streak {
+    /// An even line from `a` to `b`, `size` metres wide, with a crisp
+    /// edge and round ends.
+    pub fn line(
+        a: [f32; 3],
+        b: [f32; 3],
+        size: f32,
+        shade: f32,
+        alpha: f32,
+        min_pixels: f32,
+    ) -> Streak {
+        Streak {
+            a,
+            size,
+            b,
+            shade,
+            alpha,
+            min_pixels,
+            size_b: size,
+            alpha_b: alpha,
+            soft: 0.0,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -477,6 +509,10 @@ pub enum Forced {
     Kind(Kind),
     /// A storm caught at the brightest moment of a strike.
     Lightning,
+    /// A clear sky with a meteor ahead every 4 seconds.
+    Meteor,
+    /// A clear sky with a comet ahead at the start, fixed among the stars.
+    Comet,
 }
 
 /// The weather over one level: the schedule, its clouds, and this
@@ -501,6 +537,13 @@ pub struct Weather {
     drift: DVec3,
     /// Each drop's or flake's place in the box (0..1 each way) and phase.
     seeds: Vec<[f64; 4]>,
+    /// The night sky's stars.
+    sky: Vec<crate::night_sky::SkyStar>,
+    /// The heading a forced comet was placed by, on the first frame: it
+    /// then stays put among the stars, as a real one does.
+    comet_heading: Option<f64>,
+    /// This frame's stars (and a comet's head), for the star pipeline.
+    pub stars: Vec<crate::mesh::Star>,
     /// The clouds to draw.
     pub discs: Vec<CloudDisc>,
     /// The rain or snow, and any lightning bolt, to draw.
@@ -543,6 +586,9 @@ impl Weather {
             seeds: (0..MOST_DROPS)
                 .map(|_| [rng.f64(), rng.f64(), rng.f64(), rng.f64() * 100.0])
                 .collect(),
+            sky: crate::night_sky::stars(seed),
+            comet_heading: None,
+            stars: Vec::new(),
             discs: Vec::new(),
             streaks: Vec::new(),
             overcast: 0.0,
@@ -583,7 +629,7 @@ impl Weather {
     fn run(&self) -> Option<Run> {
         match self.forced {
             None => run_at(self.time, self.cold),
-            Some(Forced::Clear) => None,
+            Some(Forced::Clear | Forced::Meteor | Forced::Comet) => None,
             Some(f) => {
                 let kind = match f {
                     Forced::Kind(k) => k,
@@ -633,6 +679,26 @@ impl Weather {
         self.streaks.clear();
         self.drift += self.fall_velocity() * dt;
         self.fall(falling, eye, heading, velocity);
+        // Stars, meteors and a comet in a clear night sky.
+        let clear = 1.0 - smoothstep(0.05, 0.4, near);
+        let show = match self.forced {
+            Some(Forced::Meteor) => Some((crate::night_sky::Show::Meteor, heading)),
+            Some(Forced::Comet) => Some((
+                crate::night_sky::Show::Comet,
+                *self.comet_heading.get_or_insert(heading),
+            )),
+            _ => None,
+        };
+        crate::night_sky::draw(
+            &self.sky,
+            eye,
+            t,
+            self.place.1,
+            night * night * clear,
+            show,
+            &mut self.stars,
+            &mut self.streaks,
+        );
         if let Some((flash, seed)) = strike
             && flash > 0.12
         {
@@ -641,13 +707,15 @@ impl Weather {
             let alpha = (flash * 1.5).min(1.0) as f32;
             let segments = bolt(seed, eye.truncate(), heading, CLOUD_BASE);
             for (size, shade, min_pixels) in [(10.0, 0.05, 5.0), (4.0, 1.0, 2.0)] {
-                self.streaks.extend(segments.iter().map(|&(a, b)| Streak {
-                    a: a.as_vec3().to_array(),
-                    size,
-                    b: b.as_vec3().to_array(),
-                    shade,
-                    alpha,
-                    min_pixels,
+                self.streaks.extend(segments.iter().map(|&(a, b)| {
+                    Streak::line(
+                        a.as_vec3().to_array(),
+                        b.as_vec3().to_array(),
+                        size,
+                        shade,
+                        alpha,
+                        min_pixels,
+                    )
                 }));
             }
         }
@@ -698,14 +766,14 @@ impl Weather {
                 continue;
             }
             let tail = at - seen * smear;
-            self.streaks.push(Streak {
-                a: at.as_vec3().to_array(),
+            self.streaks.push(Streak::line(
+                at.as_vec3().to_array(),
+                tail.as_vec3().to_array(),
                 size,
-                b: tail.as_vec3().to_array(),
                 shade,
                 alpha,
                 min_pixels,
-            });
+            ));
         }
     }
 }
@@ -740,6 +808,12 @@ mod tests {
         shade: 0.3,
         day_shade: 0.95,
     };
+
+    /// The rain drops and snowflakes among `w`'s streaks (not a meteor's
+    /// or a comet's, which are metres wide).
+    fn drops(w: &Weather) -> usize {
+        w.streaks.iter().filter(|s| s.size < 1.0).count()
+    }
 
     /// A place on the equator where it is local midnight at `t`.
     fn midnight(t: f64) -> (f64, f64) {
@@ -908,7 +982,7 @@ mod tests {
         let dt = 0.5;
         while w.time < run.fall_start + 60.0 {
             w.step(dt, DVec3::new(0.0, 0.0, 1.2), 0.0, DVec2::ZERO);
-            assert!(w.streaks.is_empty(), "rain before the clouds");
+            assert_eq!(drops(&w), 0, "rain before the clouds");
         }
         assert!(!w.discs.is_empty() && w.overcast < 0.5);
         // Turning round and round, they cover the sky and the rain comes.
@@ -917,7 +991,7 @@ mod tests {
         while w.time < run.fall_end - 30.0 {
             heading += 0.05;
             w.step(dt, DVec3::new(0.0, 0.0, 1.2), heading, DVec2::ZERO);
-            rained |= w.streaks.len() > run.kind.drops() / 2;
+            rained |= drops(&w) > run.kind.drops() / 2;
         }
         assert!(rained && w.overcast > 0.6);
         // Every drop is in the box round the eye, none in the car.
@@ -951,7 +1025,7 @@ mod tests {
             w.step(0.1, DVec3::new(0.0, 0.0, 1.2), 0.0, DVec2::ZERO);
             assert!(w.night() < 0.01);
             assert!(!w.discs.is_empty() && w.discs.iter().all(|d| d.shade > 0.9));
-            assert!(w.streaks.is_empty() && w.overcast == 0.0 && w.flash == 0.0);
+            assert!(drops(&w) == 0 && w.overcast == 0.0 && w.flash == 0.0);
         }
         let mut w = Weather::new(
             DVec2::ZERO,
@@ -991,7 +1065,7 @@ mod tests {
             Some(Forced::Kind(Kind::Snow)),
         );
         w.step(0.1, DVec3::new(0.0, 0.0, 1.2), 0.0, DVec2::new(30.0, 0.0));
-        assert!(w.snowy && w.overcast > 0.8 && w.streaks.len() > Kind::Snow.drops() / 2);
+        assert!(w.snowy && w.overcast > 0.8 && drops(&w) > Kind::Snow.drops() / 2);
         let mut w = Weather::new(
             DVec2::ZERO,
             1500.0,
@@ -1015,6 +1089,6 @@ mod tests {
             Some(Forced::Clear),
         );
         w.step(0.1, DVec3::new(0.0, 0.0, 1.2), 0.0, DVec2::ZERO);
-        assert!(w.discs.is_empty() && w.streaks.is_empty() && w.flash == 0.0);
+        assert!(w.discs.is_empty() && drops(&w) == 0 && w.flash == 0.0);
     }
 }

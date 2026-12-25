@@ -13,6 +13,7 @@ pub mod level;
 pub mod levels;
 pub mod math;
 pub mod mesh;
+pub mod night_sky;
 pub mod paths;
 pub mod road;
 pub mod schedule;

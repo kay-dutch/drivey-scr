@@ -712,6 +712,7 @@ pub struct Renderer {
     streak_pipeline: wgpu::RenderPipeline,
     weather_clouds: InstanceBuffer,
     weather_streaks: InstanceBuffer,
+    weather_stars: InstanceBuffer,
     /// The blueprint look: pieces drawn as flat ids, stars too, the
     /// see-through ones apart, then outlined onto the target.
     id_pipeline: wgpu::RenderPipeline,
@@ -929,6 +930,9 @@ impl Renderer {
                     3 => Float32,
                     4 => Float32,
                     5 => Float32,
+                    6 => Float32,
+                    7 => Float32,
+                    8 => Float32,
                 ],
             },
             Some(wgpu::BlendState::ALPHA_BLENDING),
@@ -1039,6 +1043,7 @@ impl Renderer {
             streak_pipeline,
             weather_clouds: InstanceBuffer::new("weather clouds"),
             weather_streaks: InstanceBuffer::new("rain and snow"),
+            weather_stars: InstanceBuffer::new("night sky"),
             id_pipeline,
             glass_id_pipeline,
             star_id_pipeline,
@@ -1178,12 +1183,14 @@ impl Renderer {
         };
         self.uniforms
             .upload(&gpu.device, &gpu.queue, &self.bind_layout);
-        let (clouds, streaks): (&[CloudDisc], &[Streak]) = match frame.weather {
-            Some(w) if !outlined(frame.look) => (&w.discs, &w.streaks),
-            _ => (&[], &[]),
-        };
+        let (clouds, streaks, stars): (&[CloudDisc], &[Streak], &[drivey_core::Star]) =
+            match frame.weather {
+                Some(w) if !outlined(frame.look) => (&w.discs, &w.streaks, &w.stars),
+                _ => (&[], &[], &[]),
+            };
         self.weather_clouds.write(&gpu.device, &gpu.queue, clouds);
         self.weather_streaks.write(&gpu.device, &gpu.queue, streaks);
+        self.weather_stars.write(&gpu.device, &gpu.queue, stars);
         match frame.look {
             Look::Normal | Look::Technicolor | Look::TimeOfDay => {
                 self.draw_normal(gpu, scene, frame, target, &at)
@@ -1268,6 +1275,12 @@ impl Renderer {
                 pass.set_bind_group(0, &self.uniforms.bind_group, &[at.world]);
                 pass.set_vertex_buffer(0, buffer.slice(..));
                 pass.draw(0..6, 0..*count);
+            }
+            if let Some((buffer, count)) = self.weather_stars.live() {
+                pass.set_pipeline(&self.star_pipeline);
+                pass.set_bind_group(0, &self.uniforms.bind_group, &[at.world]);
+                pass.set_vertex_buffer(0, buffer.slice(..));
+                pass.draw(0..6, 0..count);
             }
             if let Some((buffer, count)) = self.weather_streaks.live() {
                 pass.set_pipeline(&self.streak_pipeline);

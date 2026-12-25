@@ -162,6 +162,8 @@ fn forced_weather() -> Option<Forced> {
         "storm" => Some(Forced::Kind(Kind::Storm)),
         "snow" => Some(Forced::Kind(Kind::Snow)),
         "lightning" => Some(Forced::Lightning),
+        "meteor" => Some(Forced::Meteor),
+        "comet" => Some(Forced::Comet),
         "" => None,
         other => {
             tracing::warn!(value = other, "DRIVEY_WEATHER not understood");
