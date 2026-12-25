@@ -290,6 +290,23 @@ impl Car {
     }
 }
 
+/// Metres of road kept free ahead of the car, and behind it, when the
+/// cars going its way are placed.
+pub const CLEAR_AHEAD: f64 = 250.0;
+/// See [`CLEAR_AHEAD`].
+pub const CLEAR_BEHIND: f64 = 80.0;
+
+/// Draws before a car's place is taken even if it is not clear (a short
+/// road with many cars).
+const PLACE_TRIES: usize = 32;
+
+/// Whether a car at loop fraction `at` is clear of one at `along` on a
+/// loop `length` metres long.
+fn clear_of(along: f64, at: f64, length: f64) -> bool {
+    let ahead = (at - along).rem_euclid(1.0) * length;
+    ahead >= CLEAR_AHEAD && length - ahead >= CLEAR_BEHIND
+}
+
 /// Samples of the main road the autopilot steers by (Drivey.js uses
 /// 10 000).
 pub const AUTOPILOT_RESOLUTION: usize = 10_000;
@@ -341,10 +358,20 @@ impl Sim {
             cruise_speed,
             &mut rng,
         );
+        let length = road.length();
         let others = (0..others)
             .map(|_| {
-                let at = rng.f64();
                 let dir = if rng.f64() < 0.5 { 1.0 } else { -1.0 };
+                // Every car keeps the same speed, so one placed just ahead
+                // in our direction would stay there for the whole drive:
+                // keep those clear of the car (as far as the road allows).
+                let mut at = rng.f64();
+                for _ in 0..PLACE_TRIES {
+                    if dir < 0.0 || clear_of(along, at, length) {
+                        break;
+                    }
+                    at = rng.f64();
+                }
                 Car::place(
                     road,
                     at,
@@ -459,6 +486,24 @@ mod tests {
         // Right-hand driving: the lane centre is at −lane_width/2, the weave
         // adds up to ±lane_width/4 at the start and wanders slowly after.
         (offset + lane_width / 2.0).abs()
+    }
+
+    #[test]
+    fn no_car_starts_just_ahead_going_our_way() {
+        let road = stadium();
+        let length = road.length();
+        for seed in 0..200 {
+            let sim = Sim::new(&road, 0.3, 3.0, 2.0, DrivingSide::Right, 30.0, 8, seed);
+            let along = sim.along();
+            for other in sim.others.iter().filter(|c| c.road_dir > 0.0) {
+                let ahead = (sim.along_of(other) - along).rem_euclid(1.0) * length;
+                // A metre of slack for the nearest-point lookup and weave.
+                assert!(
+                    ahead > CLEAR_AHEAD - 1.0 && length - ahead > CLEAR_BEHIND - 1.0,
+                    "seed {seed}: a car {ahead:.0} m ahead"
+                );
+            }
+        }
     }
 
     #[test]
