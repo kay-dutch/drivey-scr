@@ -229,10 +229,13 @@ fn utc_offset_hours() -> f64 {
 #[cfg(all(test, windows))]
 mod tests {
     #[test]
-    fn this_windows_zone_name_has_a_city() {
+    fn this_windows_zone_name_has_a_city_unless_generic() {
         let name = super::windows_zone_name().expect("a time zone key name");
+        // "UTC", "UTC+12", "Dateline Standard Time" and the like (build
+        // machines run on UTC) have no city and get the equator day.
+        let generic = name.starts_with("UTC") || name == "Dateline Standard Time";
         assert!(
-            drivey_core::sun::windows_zone_place(&name).is_some(),
+            generic || drivey_core::sun::windows_zone_place(&name).is_some(),
             "{name}"
         );
     }
