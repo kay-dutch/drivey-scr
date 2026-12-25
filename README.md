@@ -94,8 +94,10 @@ screen saver control panel open the same dialog:
   a green vector display with every edge glowing and the other cars in
   red; Technicolor, the usual dusk with its colour slowly turning
   through the rainbow, once every three minutes; or Time of day, coloured
-  like the sky outside by your computer's clock: dark violet at night,
-  rose at dawn, blue at midday, orange at sunset.
+  like the sky outside: dark violet at night, rose at dawn, blue at
+  midday, orange at sunset, following the real sunrise and sunset for
+  the season. It works out where the sun is from the clock and the time
+  zone, never your location.
 - **Screens**: one checkbox per monitor, left to right. Untick the ones
   you want to keep using: on Windows the saver leaves them uncovered and
   the mouse works there without ending it; on macOS, where the system
@@ -172,7 +174,9 @@ zips and the checksums.
 Drivey is Mark Pursey's (2005); Drivey.js, the source this port follows, is
 [Rezmason](https://github.com/Rezmason/drivey)'s. The screen saver shell
 comes from [NoSignal](https://github.com/kay-dutch/nosignal-scr) (MIT). The
-Star Gate is after the film's wormhole, modelled by eye.
+Star Gate is after the film's wormhole, modelled by eye. Time of day
+finds the sun with city coordinates from the tz database (public domain)
+and Windows' time zone names from the Unicode CLDR (Unicode License v3).
 
 GPL-3.0-or-later, like Drivey.js: see [LICENSE](LICENSE).
 

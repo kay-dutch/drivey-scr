@@ -17,6 +17,7 @@ pub mod paths;
 pub mod road;
 pub mod schedule;
 pub mod settings;
+pub mod sun;
 
 pub use car::{Car, Controls, DrivingSide, Sim};
 pub use level::{Level, LevelError, Models};

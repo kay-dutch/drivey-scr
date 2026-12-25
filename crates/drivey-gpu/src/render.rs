@@ -13,6 +13,7 @@ use drivey_core::cargen::CarModel;
 use drivey_core::dashboard::{DashboardModel, PARTS};
 use drivey_core::mesh::sky_dome;
 use drivey_core::settings::Look;
+use drivey_core::sun::SunPos;
 use drivey_core::{Level, MeshData, Models, Vertex};
 use glam::DMat4;
 use wgpu::util::DeviceExt;
@@ -1283,46 +1284,67 @@ fn hue_turn(color: [f32; 3], turns: f32) -> [f32; 3] {
     turned.clamp(glam::Vec3::ZERO, glam::Vec3::ONE).to_array()
 }
 
-/// The light through a day: (local hour, the duotone's full tint, how far
-/// its light end rises toward white), in order, the last wrapping round
-/// to the first.  At night even the brightest shades stay a dim lavender.
-const DAY: [(f32, [f32; 3], f32); 12] = [
-    (1.0, [0.16, 0.09, 0.30], 0.30),  // deep night: dark violet
-    (4.5, [0.18, 0.15, 0.40], 0.40),  // before dawn: indigo
-    (5.75, [0.62, 0.36, 0.55], 0.70), // dawn: mauve
-    (6.5, [0.95, 0.52, 0.42], 0.90),  // sunrise: rose
-    (7.5, [1.0, 0.72, 0.38], 1.0),    // early sun: gold
-    (9.5, [0.62, 0.74, 0.88], 1.0),   // morning: pale blue
-    (13.0, [0.52, 0.72, 1.0], 1.0),   // midday: sky blue
-    (16.5, [0.80, 0.76, 0.56], 1.0),  // afternoon: hazy gold
-    (18.5, [1.0, 0.5, 0.1], 1.0),     // sunset: orange
-    (19.5, [0.80, 0.26, 0.36], 0.85), // dusk: crimson
-    (20.5, [0.42, 0.22, 0.56], 0.60), // twilight: violet
-    (22.0, [0.22, 0.12, 0.38], 0.40), // night: violet
+/// The light through a day as the sun climbs: (sun height in degrees,
+/// the duotone's full tint, how far its light end rises toward white),
+/// lowest first.  At night even the brightest shades stay a dim lavender.
+const RISING: [(f32, [f32; 3], f32); 7] = [
+    (-18.0, [0.16, 0.09, 0.30], 0.30), // night: dark violet
+    (-11.0, [0.18, 0.15, 0.40], 0.40), // before dawn: indigo
+    (-5.0, [0.62, 0.36, 0.55], 0.70),  // dawn: mauve
+    (0.0, [0.95, 0.52, 0.42], 0.90),   // sunrise: rose
+    (6.0, [1.0, 0.72, 0.38], 1.0),     // early sun: gold
+    (20.0, [0.62, 0.74, 0.88], 1.0),   // morning: pale blue
+    (40.0, [0.52, 0.72, 1.0], 1.0),    // high sun: sky blue
 ];
 
-/// The full tint and light end at `hour` (0 to 24, local): an eased blend
-/// between the two [`DAY`] entries either side.
-fn day_light(hour: f32) -> ([f32; 3], [f32; 3]) {
-    let hour = hour.rem_euclid(24.0);
-    let next = DAY.iter().position(|&(h, ..)| h > hour).unwrap_or(0);
-    let prev = (next + DAY.len() - 1) % DAY.len();
-    let (h0, c0, l0) = DAY[prev];
-    let (h1, c1, l1) = DAY[next];
-    let span = (h1 - h0).rem_euclid(24.0);
-    let t = (hour - h0).rem_euclid(24.0) / span;
+/// The light as the sun sinks, like [`RISING`].
+const SETTING: [(f32, [f32; 3], f32); 7] = [
+    (-18.0, [0.16, 0.09, 0.30], 0.30), // night: dark violet
+    (-14.0, [0.22, 0.12, 0.38], 0.40), // late dusk: violet
+    (-8.0, [0.42, 0.22, 0.56], 0.60),  // twilight: violet
+    (-3.0, [0.80, 0.26, 0.36], 0.85),  // dusk: crimson
+    (3.0, [1.0, 0.5, 0.1], 1.0),       // sunset: orange
+    (20.0, [0.80, 0.76, 0.56], 1.0),   // afternoon: hazy gold
+    (40.0, [0.52, 0.72, 1.0], 1.0),    // high sun: sky blue
+];
+
+/// The full tint and lift at sun height `e` on one curve: an eased blend
+/// between the two entries either side, held beyond the ends.
+fn sky_ramp(keys: &[(f32, [f32; 3], f32)], e: f32) -> ([f32; 3], f32) {
+    let next = keys.iter().position(|&(k, ..)| k > e).unwrap_or(keys.len());
+    if next == 0 || next == keys.len() {
+        let (_, c, l) = keys[next.min(keys.len() - 1)];
+        return (c, l);
+    }
+    let ((e0, c0, l0), (e1, c1, l1)) = (keys[next - 1], keys[next]);
+    let t = (e - e0) / (e1 - e0);
     let t = t * t * (3.0 - 2.0 * t);
-    let full: [f32; 3] = std::array::from_fn(|i| c0[i] + (c1[i] - c0[i]) * t);
-    let lift = l0 + (l1 - l0) * t;
+    (
+        std::array::from_fn(|i| c0[i] + (c1[i] - c0[i]) * t),
+        l0 + (l1 - l0) * t,
+    )
+}
+
+/// The full tint and light end for the sun at `sun`: the rising curve
+/// before solar noon, the setting one after, eased into each other around
+/// noon and midnight so the colour never jumps, even where the sun never
+/// sets or never rises.
+fn day_light(sun: SunPos) -> ([f32; 3], [f32; 3]) {
+    let e = sun.elevation as f32;
+    let w = (0.5 + 2.0 * (sun.hour_angle as f32).to_radians().sin()).clamp(0.0, 1.0);
+    let w = w * w * (3.0 - 2.0 * w);
+    let ((c0, l0), (c1, l1)) = (sky_ramp(&RISING, e), sky_ramp(&SETTING, e));
+    let full: [f32; 3] = std::array::from_fn(|i| c0[i] + (c1[i] - c0[i]) * w);
+    let lift = l0 + (l1 - l0) * w;
     (full, full.map(|c| c + (1.0 - c) * lift))
 }
 
 /// The palette and background colour `frame` is drawn with: the level's,
 /// turned through the hues over time in the technicolor look, or the
-/// sky's colour at this hour in the time-of-day look.
+/// sky's colour for where the sun stands now in the time-of-day look.
 fn palette(scene: &Scene, frame: &Frame<'_>) -> (Tints, [f32; 3]) {
     if frame.look == Look::TimeOfDay {
-        let (full, light) = day_light(crate::clock::local_hour());
+        let (full, light) = day_light(crate::clock::sun_now());
         let tints = Tints {
             full,
             light,
@@ -1541,26 +1563,72 @@ mod rank_tests {
     }
 
     #[test]
-    fn day_light_follows_the_clock_and_wraps() {
+    fn day_light_follows_the_sun() {
         let close = |a: [f32; 3], b: [f32; 3]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-5);
-        // On a key hour, its colour; midnight lies between 22:00 and 01:00.
-        for (hour, colour, _) in DAY {
-            assert!(close(day_light(hour).0, colour));
-            assert!(close(day_light(hour + 24.0).0, colour));
+        let at = |elevation, hour_angle| {
+            day_light(SunPos {
+                elevation,
+                hour_angle,
+            })
+        };
+        // On a key height, its colour: rising in the morning, setting after.
+        for (e, colour, _) in RISING {
+            assert!(close(at(f64::from(e), -90.0).0, colour));
         }
-        // Midnight: dark violet, and even the light end stays dim.
-        let (night, moon) = day_light(0.0);
+        for (e, colour, _) in SETTING {
+            assert!(close(at(f64::from(e), 90.0).0, colour));
+        }
+        // Deep night: dark violet, and even the light end stays dim.
+        let (night, moon) = at(-40.0, 180.0);
         assert!(night[2] > night[0] && night[0] > night[1] && night[2] < 0.4);
         assert!(moon.iter().all(|&c| c < 0.7));
-        // Noon: the light end is white.
-        assert!(close(day_light(13.0).1, [1.0; 3]));
-        // Continuous across midnight and at every key hour.
-        for hour in (0..2400).map(|m| m as f32 / 100.0) {
-            let (a, b) = (day_light(hour), day_light(hour + 0.01));
-            let near =
-                |x: [f32; 3], y: [f32; 3]| x.iter().zip(y).all(|(p, q)| (p - q).abs() < 0.01);
-            assert!(near(a.0, b.0) && near(a.1, b.1), "{hour}");
+        // High sun: the light end is white.
+        assert!(close(at(60.0, 0.0).1, [1.0; 3]));
+    }
+
+    #[test]
+    fn day_light_never_jumps() {
+        use drivey_core::sun::{days_from_civil, position, zone_place};
+        let places = [
+            ("America/Los_Angeles", 2026, 12, 25),
+            ("Arctic/Longyearbyen", 2026, 6, 21), // the sun never sets
+            ("Arctic/Longyearbyen", 2026, 12, 21), // it never rises
+            ("Europe/Amsterdam", 2026, 3, 20),
+            ("Australia/Sydney", 2026, 12, 21),
+            ("Africa/Nairobi", 2026, 9, 23),
+        ];
+        for (zone, y, m, d) in places {
+            let (lat, lon) = zone_place(zone).unwrap();
+            let start = days_from_civil(y, m, d) as f64 * 86_400.0;
+            let light =
+                |minute: i32| day_light(position(start + f64::from(minute) * 60.0, lat, lon));
+            // Dusk moves a channel up to ~0.025 a minute; a jump would be far more.
+            for minute in 0..1440 {
+                let (a, b) = (light(minute), light(minute + 1));
+                let near =
+                    |x: [f32; 3], y: [f32; 3]| x.iter().zip(y).all(|(p, q)| (p - q).abs() < 0.04);
+                assert!(near(a.0, b.0) && near(a.1, b.1), "{zone} {minute}");
+            }
         }
+    }
+
+    #[test]
+    fn day_light_in_los_angeles_on_christmas() {
+        use drivey_core::sun::{days_from_civil, position, zone_place};
+        let (lat, lon) = zone_place("America/Los_Angeles").unwrap();
+        // Local PST hour to the full tint.
+        let tint = |hour: f64| {
+            let t = days_from_civil(2026, 12, 25) as f64 * 86_400.0 + (hour + 8.0) * 3600.0;
+            day_light(position(t, lat, lon)).0
+        };
+        // 06:00: still night-dark; 06:43: dawn, before the sunrise rose.
+        assert!(tint(6.0)[0] < 0.25);
+        let dawn = tint(6.0 + 43.0 / 60.0);
+        assert!(dawn[0] > 0.3 && dawn[0] < 0.95);
+        // 10:00: daylight; 17:00, after the 16:51 sunset: crimson, not orange.
+        assert!(tint(10.0)[2] > 0.5);
+        let dusk = tint(17.0);
+        assert!(dusk[0] > dusk[1] * 2.0 && dusk[2] > 0.3);
     }
 
     #[test]

@@ -531,6 +531,7 @@ dependencies = [
  "half",
  "image",
  "libc",
+ "objc2-foundation 0.3.2",
  "pollster",
  "tracing",
  "wgpu",

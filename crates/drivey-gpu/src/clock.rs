@@ -1,48 +1,239 @@
-//! The local time of day, for the time-of-day look.
+//! The sun right now, for the time-of-day look.
+//!
+//! The place is the city of the computer's time zone (its name looked up
+//! in a built-in table), or a plain equator day when the zone is unknown;
+//! location services are never asked.  For renders,
+//! `DRIVEY_ZONE` (a tz name), `DRIVEY_DATE` (`2026-12-25`), `DRIVEY_HOUR`
+//! (local hour, e.g. `21.5`) and `DRIVEY_UTC_OFFSET` (hours) fix the
+//! place and the moment.
 
 use std::sync::OnceLock;
+use std::time::{SystemTime, UNIX_EPOCH};
 
-/// Hours since local midnight, 0 to 24.  `DRIVEY_HOUR` (e.g. `21.5`)
-/// fixes it, for renders of a given hour.
-pub fn local_hour() -> f32 {
-    static FIXED: OnceLock<Option<f32>> = OnceLock::new();
-    let fixed = FIXED.get_or_init(|| {
-        std::env::var("DRIVEY_HOUR")
-            .ok()
-            .and_then(|h| h.trim().parse::<f32>().ok())
-            .map(|h| h.rem_euclid(24.0))
-    });
-    fixed.unwrap_or_else(system_hour)
+use drivey_core::sun::{self, SunPos};
+
+/// Where the sun stands now, seen from the time zone's city.
+pub fn sun_now() -> SunPos {
+    let (lat, lon) = *place();
+    sun::position(now_unix(), lat, lon)
 }
 
+/// The place, worked out once: the city of the tz name, else of Windows'
+/// own zone name, else the UTC offset's meridian on the equator.
+fn place() -> &'static (f64, f64) {
+    static PLACE: OnceLock<(f64, f64)> = OnceLock::new();
+    PLACE.get_or_init(|| {
+        let zone = env("DRIVEY_ZONE").or_else(system_zone);
+        let by_name = zone.as_deref().and_then(sun::zone_place);
+        let by_windows_name = || {
+            let name = windows_zone_name()?;
+            let place = sun::windows_zone_place(&name)?;
+            tracing::info!(zone = name, "time of day: sun placed by Windows time zone");
+            Some(place)
+        };
+        if by_name.is_none()
+            && let Some(place) = by_windows_name()
+        {
+            return place;
+        }
+        match by_name {
+            Some(place) => {
+                tracing::info!(
+                    zone = zone.as_deref(),
+                    "time of day: sun placed by time zone"
+                );
+                place
+            }
+            None => {
+                let offset = utc_offset_hours();
+                tracing::info!(
+                    zone = zone.as_deref(),
+                    offset,
+                    "time of day: sun placed by UTC offset"
+                );
+                sun::offset_place(offset)
+            }
+        }
+    })
+}
+
+/// Seconds since 1970 (UTC), or the moment fixed by the `DRIVEY_` variables.
+fn now_unix() -> f64 {
+    static FIXED: OnceLock<Option<(Option<i64>, f64)>> = OnceLock::new();
+    let real = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0.0, |d| d.as_secs_f64());
+    let fixed = FIXED.get_or_init(|| {
+        let hour = env("DRIVEY_HOUR")?.parse::<f64>().ok()?.rem_euclid(24.0);
+        let day = env("DRIVEY_DATE").and_then(|d| {
+            let mut it = d.split('-').map(str::parse::<i64>);
+            let (y, m, d) = (it.next()?.ok()?, it.next()?.ok()?, it.next()?.ok()?);
+            Some(sun::days_from_civil(
+                y,
+                u32::try_from(m).ok()?,
+                u32::try_from(d).ok()?,
+            ))
+        });
+        Some((day, hour))
+    });
+    let Some((day, hour)) = *fixed else {
+        return real;
+    };
+    let offset = env("DRIVEY_UTC_OFFSET")
+        .and_then(|o| o.parse::<f64>().ok())
+        .unwrap_or_else(utc_offset_hours)
+        * 3600.0;
+    let day = day.unwrap_or(((real + offset) / 86_400.0).floor() as i64);
+    day as f64 * 86_400.0 + hour * 3600.0 - offset
+}
+
+/// A non-empty environment variable.
+fn env(name: &str) -> Option<String> {
+    std::env::var(name)
+        .ok()
+        .map(|v| v.trim().to_owned())
+        .filter(|v| !v.is_empty())
+}
+
+/// The system's tz name, such as `America/Los_Angeles`.
+#[cfg(target_os = "macos")]
+fn system_zone() -> Option<String> {
+    Some(
+        objc2_foundation::NSTimeZone::systemTimeZone()
+            .name()
+            .to_string(),
+    )
+}
+
+/// The system's tz name: `TZ`, else where `/etc/localtime` points.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn system_zone() -> Option<String> {
+    if let Some(tz) = env("TZ") {
+        return Some(tz.trim_start_matches(':').to_owned());
+    }
+    let link = std::fs::read_link("/etc/localtime").ok()?;
+    let link = link.to_string_lossy();
+    Some(link.split_once("zoneinfo/")?.1.to_owned())
+}
+
+/// The system's tz name, from the ICU that ships with Windows 10 1903 and
+/// later, loaded on demand so older systems still start.
+#[cfg(windows)]
+fn system_zone() -> Option<String> {
+    use windows_sys::Win32::System::LibraryLoader::{
+        GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
+    };
+    type GetDefaultTimeZone = unsafe extern "C" fn(*mut u16, i32, *mut i32) -> i32;
+    let dll: Vec<u16> = "icu.dll\0".encode_utf16().collect();
+    // SAFETY: the name is a NUL-terminated UTF-16 string that outlives the
+    // call; the search is limited to System32.
+    let module = unsafe {
+        LoadLibraryExW(
+            dll.as_ptr(),
+            std::ptr::null_mut(),
+            LOAD_LIBRARY_SEARCH_SYSTEM32,
+        )
+    };
+    if module.is_null() {
+        return None;
+    }
+    // SAFETY: `module` is a loaded library (never freed, so the function
+    // stays valid) and the name is NUL-terminated.
+    let proc = unsafe { GetProcAddress(module, c"ucal_getDefaultTimeZone".as_ptr().cast()) }?;
+    // SAFETY: ICU declares `int32_t ucal_getDefaultTimeZone(UChar *result,
+    // int32_t capacity, UErrorCode *status)`, which is this type.
+    let get: GetDefaultTimeZone = unsafe { std::mem::transmute(proc) };
+    let mut buf = [0u16; 128];
+    let mut status = 0i32;
+    // SAFETY: ICU writes at most `capacity` units into `buf` and sets
+    // `status`; both live on this frame.
+    let len = unsafe { get(buf.as_mut_ptr(), buf.len() as i32, &mut status) };
+    // ICU error codes are positive; zero and negative (warnings) are fine.
+    if status > 0 || len <= 0 {
+        return None;
+    }
+    String::from_utf16(&buf[..(len as usize).min(buf.len())]).ok()
+}
+
+#[cfg(not(any(unix, windows)))]
+fn system_zone() -> Option<String> {
+    None
+}
+
+/// Windows' own name for the time zone (`Pacific Standard Time`), for
+/// systems without ICU.
+#[cfg(windows)]
+fn windows_zone_name() -> Option<String> {
+    use windows_sys::Win32::System::Time::GetDynamicTimeZoneInformation;
+    // SAFETY: the call only writes the struct it is given, which lives on
+    // this stack frame.
+    let info = unsafe {
+        let mut info = std::mem::zeroed();
+        GetDynamicTimeZoneInformation(&mut info);
+        info
+    };
+    let key = &info.TimeZoneKeyName;
+    let len = key.iter().position(|&c| c == 0).unwrap_or(key.len());
+    String::from_utf16(&key[..len])
+        .ok()
+        .filter(|k| !k.is_empty())
+}
+
+#[cfg(not(windows))]
+fn windows_zone_name() -> Option<String> {
+    None
+}
+
+/// The local UTC offset in hours, east positive.
 #[cfg(unix)]
-fn system_hour() -> f32 {
+fn utc_offset_hours() -> f64 {
     // SAFETY: `time` accepts a null pointer; `localtime_r` writes only the
     // `tm` it is given, which lives on this stack frame.
     unsafe {
         let now = libc::time(std::ptr::null_mut());
         let mut tm: libc::tm = std::mem::zeroed();
         if libc::localtime_r(&now, &mut tm).is_null() {
-            return 12.0;
+            return 0.0;
         }
-        tm.tm_hour as f32 + tm.tm_min as f32 / 60.0 + tm.tm_sec as f32 / 3600.0
+        tm.tm_gmtoff as f64 / 3600.0
     }
 }
 
+/// The local UTC offset in hours, east positive.
 #[cfg(windows)]
-fn system_hour() -> f32 {
-    use windows_sys::Win32::System::SystemInformation::GetLocalTime;
-    // SAFETY: `GetLocalTime` only writes the `SYSTEMTIME` it is given,
+fn utc_offset_hours() -> f64 {
+    use windows_sys::Win32::System::Time::GetTimeZoneInformation;
+    // What `GetTimeZoneInformation` returns (winnt.h).
+    const TIME_ZONE_ID_STANDARD: u32 = 1;
+    const TIME_ZONE_ID_DAYLIGHT: u32 = 2;
+    // SAFETY: `GetTimeZoneInformation` only writes the struct it is given,
     // which lives on this stack frame.
-    let t = unsafe {
-        let mut t = std::mem::zeroed();
-        GetLocalTime(&mut t);
-        t
+    let (id, info) = unsafe {
+        let mut info = std::mem::zeroed();
+        (GetTimeZoneInformation(&mut info), info)
     };
-    f32::from(t.wHour) + f32::from(t.wMinute) / 60.0 + f32::from(t.wSecond) / 3600.0
+    let bias = info.Bias
+        + match id {
+            TIME_ZONE_ID_DAYLIGHT => info.DaylightBias,
+            TIME_ZONE_ID_STANDARD => info.StandardBias,
+            _ => 0,
+        };
+    -f64::from(bias) / 60.0
 }
 
 #[cfg(not(any(unix, windows)))]
-fn system_hour() -> f32 {
-    12.0
+fn utc_offset_hours() -> f64 {
+    0.0
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    #[test]
+    fn this_windows_zone_name_has_a_city() {
+        let name = super::windows_zone_name().expect("a time zone key name");
+        assert!(
+            drivey_core::sun::windows_zone_place(&name).is_some(),
+            "{name}"
+        );
+    }
 }
