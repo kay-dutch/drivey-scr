@@ -1111,7 +1111,7 @@ impl Renderer {
             background: v4(background),
             paint: [
                 paint_amount(scene, frame),
-                if frame.look == Look::TimeOfDay && scene.open_sky {
+                if frame.look == Look::Cartoon && scene.open_sky {
                     1.0
                 } else {
                     0.0
@@ -1214,7 +1214,7 @@ impl Renderer {
         self.weather_streaks.write(&gpu.device, &gpu.queue, streaks);
         self.weather_stars.write(&gpu.device, &gpu.queue, stars);
         match frame.look {
-            Look::Normal | Look::Technicolor | Look::TimeOfDay => {
+            Look::Normal | Look::Technicolor | Look::Cartoon => {
                 self.draw_normal(gpu, scene, frame, target, &at)
             }
             Look::Blueprint | Look::Retro => self.draw_outlines(gpu, scene, frame, target, &at),
@@ -1546,7 +1546,7 @@ fn day_light(sun: SunPos) -> ([f32; 3], [f32; 3]) {
 
 /// The palette and background colour `frame` is drawn with: the level's,
 /// turned through the hues over time in the technicolor look, or the
-/// sky's colour for where the sun stands now in the time-of-day look;
+/// sky's colour for where the sun stands now in the Cartoon look;
 /// then greyed by clouds and lit by lightning.
 fn palette(scene: &Scene, frame: &Frame<'_>) -> (Tints, [f32; 3]) {
     let (tints, background) = look_palette(scene, frame);
@@ -1565,11 +1565,11 @@ fn palette(scene: &Scene, frame: &Frame<'_>) -> (Tints, [f32; 3]) {
 const PAINT_MIX: f32 = 0.7;
 
 /// How far road paint goes toward its own colour (off-white, the centre
-/// line yellow; see the shader), at most [`PAINT_MIX`]: in the time-of-day
+/// line yellow; see the shader), at most [`PAINT_MIX`]: in the Cartoon
 /// look under an open sky, all the way by day, easing back to the
 /// duotone through sunset, none at night.
 fn paint_amount(scene: &Scene, frame: &Frame<'_>) -> f32 {
-    if frame.look != Look::TimeOfDay || !scene.open_sky {
+    if frame.look != Look::Cartoon || !scene.open_sky {
         return 0.0;
     }
     let e = crate::clock::sun_now().elevation as f32;
@@ -1626,10 +1626,10 @@ fn weathered(tints: Tints, overcast: f32, snowy: bool, flash: f32) -> Tints {
 }
 
 /// The palette and background colour of `frame`'s look, before the
-/// weather.  Time of day colours only roads under an open sky: the tunnel
+/// weather.  The Cartoon look colours only roads under an open sky: the tunnel
 /// and the fantasy levels keep their own colours.
 fn look_palette(scene: &Scene, frame: &Frame<'_>) -> (Tints, [f32; 3]) {
-    if frame.look == Look::TimeOfDay && scene.open_sky {
+    if frame.look == Look::Cartoon && scene.open_sky {
         let (full, light) = day_light(crate::clock::sun_now());
         let tints = Tints {
             full,

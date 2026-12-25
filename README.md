@@ -93,11 +93,17 @@ screen saver control panel open the same dialog:
   on Prussian blue, after Drivey.js's wireframe mode; or Retro wireframe,
   a green vector display with every edge glowing and the other cars in
   red; Technicolor, the usual dusk with its colour slowly turning
-  through the rainbow, once every three minutes; or Time of day, coloured
-  like the sky outside: dark violet at night, rose at dawn, blue at
-  midday, orange at sunset, following the real sunrise and sunset for
-  the season. It works out where the sun is from the clock and the time
-  zone, never your location.
+  through the rainbow, once every three minutes; or Cartoon, coloured
+  like the sky outside in bold colours: dark violet at night,
+  purple and red at dawn, blue at midday with yellow and white road
+  lines, gold and deep red at sunset, following the real sunrise and
+  sunset for the season. It works out where the sun is from the clock
+  and the time zone, never your location.
+- **Weather**: on by default, on the open-road levels. Now and then
+  clouds gather, often behind the car first, so they come into view on a
+  bend; at night they bring light rain, snow in a cold place's winter, or
+  a storm with lightning, and by day they are white and fair. Clear
+  nights have stars, a meteor now and then, and on rare nights a comet.
 - **Screens**: one checkbox per monitor, left to right. Untick the ones
   you want to keep using: on Windows the saver leaves them uncovered and
   the mouse works there without ending it; on macOS, where the system
@@ -174,7 +180,7 @@ zips and the checksums.
 Drivey is Mark Pursey's (2005); Drivey.js, the source this port follows, is
 [Rezmason](https://github.com/Rezmason/drivey)'s. The screen saver shell
 comes from [NoSignal](https://github.com/kay-dutch/nosignal-scr) (MIT). The
-Star Gate is after the film's wormhole, modelled by eye. Time of day
+Star Gate is after the film's wormhole, modelled by eye. The Cartoon look
 finds the sun with city coordinates from the tz database (public domain)
 and Windows' time zone names from the Unicode CLDR (Unicode License v3).
 

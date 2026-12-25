@@ -1,4 +1,4 @@
-//! The sun right now, for the time-of-day look, and the season, for the
+//! The sun right now, for the Cartoon look, and the season, for the
 //! weather.
 //!
 //! The place is the city of the computer's time zone (its name looked up

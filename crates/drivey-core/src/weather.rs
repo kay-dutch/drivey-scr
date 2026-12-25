@@ -492,7 +492,7 @@ fn hidden(center: DVec2, radius: f64, eye: DVec2, back: DVec2) -> bool {
 }
 
 /// Whether `level` is a road under an open sky, which has weather and
-/// takes the time of day's colours (not the tunnel, the matrix, or the
+/// takes the Cartoon look's colours (not the tunnel, the matrix, or the
 /// levels in space and in a tube).
 pub fn suits(level: &crate::Level) -> bool {
     !level.cockpit

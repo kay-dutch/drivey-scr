@@ -1,4 +1,4 @@
-//! Where the sun stands, for the time-of-day look.
+//! Where the sun stands, for the Cartoon look.
 //!
 //! The place comes from the computer's time zone name (the coordinates of
 //! the zone's city, from a built-in table), never from location services.

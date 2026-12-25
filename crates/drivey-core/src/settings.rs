@@ -49,9 +49,12 @@ pub enum Look {
     /// The duotone silhouettes with the tint's hue slowly turning through
     /// every colour (Drivey.js's technicolor effect).
     Technicolor,
-    /// The duotone silhouettes coloured by the local time of day: dark
-    /// violet at night, rose at dawn, blue by day, orange at sunset.
-    TimeOfDay,
+    /// The duotone silhouettes in bold colours following the real sun:
+    /// dark violet at night, purple and red at dawn, blue with painted
+    /// road lines by day, gold and deep red at sunset.  Saved files from
+    /// before it was renamed say `time-of-day`.
+    #[serde(alias = "time-of-day")]
+    Cartoon,
 }
 
 /// The looks in dialog order.
@@ -60,7 +63,7 @@ pub const LOOKS: [Look; 5] = [
     Look::Blueprint,
     Look::Retro,
     Look::Technicolor,
-    Look::TimeOfDay,
+    Look::Cartoon,
 ];
 
 /// What the dialogs call the looks, in [`LOOKS`] order.
@@ -69,7 +72,7 @@ pub const LOOK_NAMES: [&str; 5] = [
     "Blueprint",
     "Retro wireframe",
     "Technicolor",
-    "Time of day",
+    "Cartoon",
 ];
 
 /// Which of the `connected` screens (left to right) run the saver: their
@@ -362,7 +365,7 @@ impl Settings {
              #   speed     cruise speed in mph on the usual levels\n\
              #   cars      other cars on the road\n\
              #   dashboard true or false\n\
-             #   look      \"normal\", \"blueprint\", \"retro\", \"technicolor\" or \"time-of-day\"\n\
+             #   look      \"normal\", \"blueprint\", \"retro\", \"technicolor\" or \"cartoon\"\n\
              #   weather   true or false: rain, snow and storms now and then\n\
              #   fps       frames per second (0 = every vsync)\n\
              #   monitors  [true, false, ...] per screen left to right (missing = on)\n\n{body}"
@@ -432,8 +435,13 @@ mod tests {
             Look::Technicolor
         );
         assert_eq!(
+            Settings::parse("look = \"cartoon\"").unwrap().look,
+            Look::Cartoon
+        );
+        // Its name before 0.3.8.
+        assert_eq!(
             Settings::parse("look = \"time-of-day\"").unwrap().look,
-            Look::TimeOfDay
+            Look::Cartoon
         );
     }
 

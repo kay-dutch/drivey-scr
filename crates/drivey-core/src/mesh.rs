@@ -161,7 +161,7 @@ pub struct Shading {
     pub alpha: f64,
     /// Distance fade.
     pub fade: f64,
-    /// Road paint (lane markings, crossings), which the time-of-day look
+    /// Road paint (lane markings, crossings), which the Cartoon look
     /// draws in its own colour by day.
     pub paint: Option<Paint>,
 }

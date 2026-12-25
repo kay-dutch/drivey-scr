@@ -40,8 +40,9 @@ pub enum LookArg {
     Retro,
     /// The colours slowly cycling.
     Technicolor,
-    /// Coloured by the local time of day.
-    TimeOfDay,
+    /// Bold colours following the real sun (`time-of-day` before 0.3.8).
+    #[value(alias = "time-of-day")]
+    Cartoon,
 }
 
 impl From<LookArg> for Look {
@@ -51,7 +52,7 @@ impl From<LookArg> for Look {
             LookArg::Blueprint => Look::Blueprint,
             LookArg::Retro => Look::Retro,
             LookArg::Technicolor => Look::Technicolor,
-            LookArg::TimeOfDay => Look::TimeOfDay,
+            LookArg::Cartoon => Look::Cartoon,
         }
     }
 }
