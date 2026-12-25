@@ -77,7 +77,7 @@ jobs:
           Compress-Archive -Path "$stage\*" -DestinationPath "dist\drivey-scr-${{ needs.version.outputs.version }}-win64.zip" -Force
           Remove-Item -Recurse -Force $stage
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: windows
           path: |
@@ -106,7 +106,7 @@ jobs:
       - name: Zip the bundle
         run: ditto -c -k --keepParent dist/Drivey.saver dist/Drivey.saver-${{ needs.version.outputs.version }}.zip
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: macos
           path: dist/Drivey.saver-*.zip
@@ -115,7 +115,7 @@ jobs:
     needs: [version, windows, macos]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: dist
           merge-multiple: true
@@ -126,14 +126,14 @@ jobs:
           sha256sum *.exe *.zip > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: release
           path: dist/*
 
       - name: Publish the release
         if: github.event_name == 'push'
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           files: dist/*
           generate_release_notes: true
