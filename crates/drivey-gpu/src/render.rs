@@ -225,7 +225,9 @@ struct Uniforms {
     dark_tint: [f32; 4],
     light_tint: [f32; 4],
     background: [f32; 4],
-    /// x = how far road paint goes toward its own colour.
+    /// x = how far road paint goes toward its own colour, y = how far the
+    /// holiday lights go toward their own warm white (from the palette's
+    /// light end), z = how much they show.
     paint: [f32; 4],
 }
 
@@ -420,6 +422,8 @@ pub fn car_model(pose: &Pose) -> DMat4 {
 pub struct Scene {
     /// The stars, one instance each, and how many.
     stars: Option<(wgpu::Buffer, u32)>,
+    /// The holiday lights, likewise.
+    lights: Option<(wgpu::Buffer, u32)>,
     opaque: Option<GpuMesh>,
     transparent: Option<GpuMesh>,
     clouds: Option<GpuMesh>,
@@ -461,8 +465,17 @@ impl Scene {
             });
             (buffer, models.stars.len() as u32)
         });
+        let lights = (!models.lights.is_empty()).then(|| {
+            let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("holiday lights"),
+                contents: bytemuck::cast_slice(&models.lights),
+                usage: wgpu::BufferUsages::VERTEX,
+            });
+            (buffer, models.lights.len() as u32)
+        });
         Scene {
             stars,
+            lights,
             opaque: GpuMesh::upload(device, "opaque", &models.opaque, None),
             transparent: GpuMesh::upload(device, "transparent", &models.transparent, None),
             clouds: GpuMesh::upload(device, "clouds", &models.clouds, None),
@@ -1096,7 +1109,16 @@ impl Renderer {
             dark_tint: v4(tints.dark),
             light_tint: v4(tints.light),
             background: v4(background),
-            paint: [paint_amount(scene, frame), 0.0, 0.0, 0.0],
+            paint: [
+                paint_amount(scene, frame),
+                if frame.look == Look::TimeOfDay && scene.open_sky {
+                    1.0
+                } else {
+                    0.0
+                },
+                lights_shown(scene),
+                0.0,
+            ],
         }
     }
 
@@ -1271,6 +1293,14 @@ impl Renderer {
             // Stars after everything solid, before the translucent layers
             // that may lie in front of them.
             if let Some((buffer, count)) = &scene.stars {
+                pass.set_pipeline(&self.star_pipeline);
+                pass.set_bind_group(0, &self.uniforms.bind_group, &[at.world]);
+                pass.set_vertex_buffer(0, buffer.slice(..));
+                pass.draw(0..6, 0..*count);
+            }
+            if let Some((buffer, count)) = &scene.lights
+                && lights_shown(scene) > 0.0
+            {
                 pass.set_pipeline(&self.star_pipeline);
                 pass.set_bind_group(0, &self.uniforms.bind_group, &[at.world]);
                 pass.set_vertex_buffer(0, buffer.slice(..));
@@ -1545,6 +1575,18 @@ fn paint_amount(scene: &Scene, frame: &Frame<'_>) -> f32 {
     let e = crate::clock::sun_now().elevation as f32;
     let t = ((e + 4.0) / 8.0).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t) * PAINT_MIX
+}
+
+/// How much the holiday lights show, 0..1: in the festive days (15
+/// December to 7 January) after sunset, coming on as the sun sinks to 5°
+/// below the horizon (and going off likewise before sunrise).
+fn lights_shown(scene: &Scene) -> f32 {
+    if scene.lights.is_none() || !crate::clock::festive_now() {
+        return 0.0;
+    }
+    let e = crate::clock::sun_now().elevation as f32;
+    let t = (-e / 5.0).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
 }
 
 /// Whether `look` draws outlines rather than silhouettes (no weather).

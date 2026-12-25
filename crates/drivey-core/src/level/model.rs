@@ -13,6 +13,8 @@ use crate::mesh::{MeshData, Paint, Shading, Star, StarKind, Strip, extrude, extr
 use crate::paths::{Polygon, circle, offset_points_t, offset_sample, square};
 use crate::road::{Road, RoadSpec};
 
+mod lights;
+
 /// Everything a level turns into.
 #[derive(Debug, Clone)]
 pub struct Models {
@@ -24,6 +26,9 @@ pub struct Models {
     pub clouds: MeshData,
     /// Stars (`<star>` parts): drawn as camera-facing points.
     pub stars: Vec<Star>,
+    /// Holiday lights: bulbs along what the level picks to light (none on
+    /// most levels), for the renderer to show in the season at night.
+    pub lights: Vec<Star>,
     /// The built roads by id (the main road is `"mainRoad"`).
     pub roads: HashMap<String, Road>,
     /// Bounding-sphere radius of the opaque geometry (satellite camera
@@ -753,20 +758,25 @@ pub(super) fn model(level: &Level, seed: u64) -> Result<Models, LevelError> {
     let mut models: Vec<Model> = Vec::new();
     let mut stars: Vec<Star> = Vec::new();
     let mut cloud_models: Vec<Model> = Vec::new();
+    let mut bulbs = lights::Bulbs::default();
     for (item, modelled) in level.items.iter().zip(parallel) {
         match (item, modelled) {
             (_, Some(result)) => {
                 let (m, s) = result?;
+                lights::lights(level, item, &m, &mut bulbs);
                 models.extend(m);
                 stars.extend(s);
             }
             (Item::Cityscape(city), None) => {
-                models.extend(model_cityscape(city, &roads, &mut rng)?);
+                let m = model_cityscape(city, &roads, &mut rng)?;
+                lights::lights(level, item, &m, &mut bulbs);
+                models.extend(m);
             }
             (Item::Clouds(c), None) => cloud_models.push(model_clouds(c, &mut rng)),
             (_, None) => {}
         }
     }
+    let lights = bulbs.into_stars();
     let modelled_ms = started.elapsed().as_millis();
     let meshes = mesh_all(&models);
     let mut opaque = MeshData::default();
@@ -801,6 +811,7 @@ pub(super) fn model(level: &Level, seed: u64) -> Result<Models, LevelError> {
         transparent = transparent.triangle_count(),
         clouds = clouds.triangle_count(),
         stars = stars.len(),
+        lights = lights.len(),
         world_radius,
         "modelled level"
     );
@@ -809,6 +820,7 @@ pub(super) fn model(level: &Level, seed: u64) -> Result<Models, LevelError> {
         transparent,
         clouds,
         stars,
+        lights,
         roads: roads.built,
         world_radius,
     })

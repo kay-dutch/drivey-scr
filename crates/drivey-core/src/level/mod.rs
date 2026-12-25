@@ -221,6 +221,8 @@ pub struct Line {
 /// `<feature>`: parts repeated every `spacing` metres along a road.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Feature {
+    /// The `id` it was given.
+    pub id: Option<String>,
     /// Pitch, metres.
     pub spacing: f64,
     /// Road id.

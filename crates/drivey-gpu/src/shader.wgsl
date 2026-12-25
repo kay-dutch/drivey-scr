@@ -123,6 +123,8 @@ struct StarOut {
     @location(2) alpha: f32,
     @location(3) @interpolate(flat) kind: f32,
     @location(4) @interpolate(flat) seed: f32,
+    // A holiday bulb's colour: 0 warm white, 1 red, 2 green, 3 yellow.
+    @location(5) @interpolate(flat) colour: f32,
 };
 
 const MIN_STAR_PIXELS: f32 = 2.0;
@@ -130,6 +132,12 @@ const MIN_STAR_PIXELS: f32 = 2.0;
 const MAX_STAR_SCREEN: f32 = 0.006;
 // A neutron star's jets reach this many radii each way.
 const JET_LENGTH: f32 = 4.0;
+// A holiday bulb's warm white.
+const BULB_WARM: vec3<f32> = vec3<f32>(1.0, 0.84, 0.55);
+// A coloured string's red, green and yellow.
+const BULB_RED: vec3<f32> = vec3<f32>(1.0, 0.18, 0.12);
+const BULB_GREEN: vec3<f32> = vec3<f32>(0.2, 0.9, 0.3);
+const BULB_YELLOW: vec3<f32> = vec3<f32>(1.0, 0.82, 0.15);
 // The jets' twist, radians a second: a whole turn every 2 s, so the
 // 600 s wrap of the time uniform never shows as a jump.
 const TWIST: f32 = 3.14159265;
@@ -142,7 +150,7 @@ fn vs_star(@builtin(vertex_index) index: u32, s: StarIn) -> StarOut {
     );
     let kind = s.look.w;
     var extent = vec2<f32>(1.0, 1.0);
-    if kind > 1.5 {
+    if kind > 1.5 && kind < 2.5 {
         extent = vec2<f32>(1.0, JET_LENGTH);
     }
     let local = corners[index] * extent;
@@ -161,7 +169,7 @@ fn vs_star(@builtin(vertex_index) index: u32, s: StarIn) -> StarOut {
     // An ordinary star the path happens to pass right by (a hairpin brings
     // the camera within metres of one) would fill a corner like a moon;
     // it stays a dot of at most this radius instead.
-    if kind < 0.5 {
+    if kind < 0.5 || kind > 2.5 {
         shown = min(shown, MAX_STAR_SCREEN * u.resolution.y);
     }
     let dim = min(1.0, pixels / shown);
@@ -173,6 +181,7 @@ fn vs_star(@builtin(vertex_index) index: u32, s: StarIn) -> StarOut {
     out.alpha = s.look.z * dim;
     out.kind = kind;
     out.seed = s.extra.y;
+    out.colour = s.extra.z;
     return out;
 }
 
@@ -203,6 +212,26 @@ fn fs_star(in: StarOut) -> @location(0) vec4<f32> {
     let t = u.params.w;
     var color: vec3<f32>;
     var cover: f32;
+    if in.kind > 2.5 {
+        // A holiday bulb: a round dot, warm white (or the palette's light
+        // end, whitened, in the looks that keep their own colours), each
+        // slowly brightening and dimming on its own.
+        let d = length(in.local);
+        let edge = max(fwidth(d), 1e-4);
+        let speed = 0.6 + 0.8 * fract(in.seed * 0.137);
+        let twinkle = 0.75 + 0.25 * sin(t * speed + in.seed);
+        cover = (1.0 - smoothstep(0.9 - edge, 0.9 + edge, d)) * twinkle * u.paint.z;
+        var own = BULB_WARM;
+        if in.colour > 2.5 {
+            own = BULB_YELLOW;
+        } else if in.colour > 1.5 {
+            own = BULB_GREEN;
+        } else if in.colour > 0.5 {
+            own = BULB_RED;
+        }
+        color = mix(mix(u.light_tint.rgb, vec3<f32>(1.0), 0.6), own, u.paint.y);
+        return vec4<f32>(mix(color, u.background.rgb, u.params.z), in.alpha * cover);
+    }
     if in.kind < 0.5 {
         // A flat round dot with a crisp edge, smoothed over about a pixel
         // (Drivey's cut-out look; a glow made the stars look like clouds).

@@ -445,6 +445,7 @@ fn feature(e: &Element) -> Result<Feature, LevelError> {
         });
     }
     Ok(Feature {
+        id: e.text("id").map(str::to_string),
         spacing: e.f64("spacing", 1.0)?,
         road: e.road("road")?,
         start: e.opt_f64("start")?,

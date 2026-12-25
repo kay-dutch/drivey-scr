@@ -43,6 +43,17 @@ pub fn snows_now() -> bool {
     drivey_core::weather::snows(lat, month, day)
 }
 
+/// Whether today is one of the festive days (see
+/// [`drivey_core::weather::festive`]), by the local date.
+pub fn festive_now() -> bool {
+    let offset = env("DRIVEY_UTC_OFFSET")
+        .and_then(|o| o.parse::<f64>().ok())
+        .unwrap_or_else(utc_offset_hours);
+    let day = ((now_unix() + offset * 3600.0) / 86_400.0).floor() as i64;
+    let (_, month, day) = sun::civil_from_days(day);
+    drivey_core::weather::festive(month, day)
+}
+
 /// The place, worked out once: the city of the tz name, else of Windows'
 /// own zone name, else the UTC offset's meridian on the equator.
 fn place() -> &'static (f64, f64) {

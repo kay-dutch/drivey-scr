@@ -46,6 +46,8 @@ pub enum StarKind {
     Big = 1,
     /// A darker disc with two bright twisting jets from its poles.
     Neutron = 2,
+    /// A holiday bulb: a warm white dot, twinkling.
+    Bulb = 3,
 }
 
 /// A star: drawn by the shader as a sprite that always faces the camera
@@ -72,7 +74,8 @@ pub struct Star {
     pub angle: f32,
     /// A per-star number for the shader's animation phase.
     pub seed: f32,
-    /// Padding to 48 bytes.
+    /// A bulb's colour (0 warm white, 1 red, 2 green, 3 yellow), then
+    /// padding to 48 bytes.
     pub pad: [f32; 2],
 }
 
