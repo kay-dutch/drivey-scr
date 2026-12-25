@@ -921,6 +921,7 @@ impl Renderer {
     }
 
     fn uniforms(&self, model_view: DMat4, scene: &Scene, frame: &Frame<'_>) -> Uniforms {
+        let (tints, background) = palette(scene, frame);
         let aspect = f64::from(self.width) / f64::from(self.height);
         let (fov_y, fade, time) = (frame.view.fov_y, frame.fade, frame.time);
         let v4 = |c: [f32; 3]| [c[0], c[1], c[2], 1.0];
@@ -939,10 +940,10 @@ impl Renderer {
                 fade.clamp(0.0, 1.0),
                 time.rem_euclid(600.0),
             ],
-            full_tint: v4(scene.tints.full),
-            dark_tint: v4(scene.tints.dark),
-            light_tint: v4(scene.tints.light),
-            background: v4(scene.background),
+            full_tint: v4(tints.full),
+            dark_tint: v4(tints.dark),
+            light_tint: v4(tints.light),
+            background: v4(background),
         }
     }
 
@@ -1030,7 +1031,7 @@ impl Renderer {
         self.uniforms
             .upload(&gpu.device, &gpu.queue, &self.bind_layout);
         match frame.look {
-            Look::Normal => self.draw_normal(gpu, scene, frame, target, &at),
+            Look::Normal | Look::Technicolor => self.draw_normal(gpu, scene, frame, target, &at),
             Look::Blueprint | Look::Retro => self.draw_outlines(gpu, scene, frame, target, &at),
         }
     }
@@ -1044,7 +1045,7 @@ impl Renderer {
         target: &wgpu::TextureView,
         at: &Offsets,
     ) {
-        let bg = scene.background;
+        let (_, bg) = palette(scene, frame);
         let mut encoder = gpu
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -1258,6 +1259,43 @@ fn id_pass<'e>(
     })
 }
 
+/// Seconds for one full turn of the hue in the technicolor look (Drivey.js
+/// took 1000 frames, about 17 s at 60 Hz; the owner chose three minutes).
+const TECHNICOLOR_PERIOD: f32 = 180.0;
+
+/// `color` with its hue turned by `turns` of a full circle: a rotation about
+/// the grey axis (Drivey.js's `hueShift`, with 1/√3 where it had 0.55735,
+/// which dimmed whites and greys halfway round).  Black and white stay; the
+/// turn is linear, so turning a palette's ends turns every blend between
+/// them.
+fn hue_turn(color: [f32; 3], turns: f32) -> [f32; 3] {
+    let axis = glam::Vec3::splat(1.0 / 3f32.sqrt());
+    let c = glam::Vec3::from(color);
+    let along = axis * axis.dot(c);
+    let across = c - along;
+    let (sin, cos) = (turns * std::f32::consts::TAU).sin_cos();
+    let turned = across * cos + axis.cross(across) * sin + along;
+    turned.clamp(glam::Vec3::ZERO, glam::Vec3::ONE).to_array()
+}
+
+/// The palette and background colour `frame` is drawn with: the level's,
+/// turned through the hues over time in the technicolor look.
+fn palette(scene: &Scene, frame: &Frame<'_>) -> (Tints, [f32; 3]) {
+    if frame.look != Look::Technicolor {
+        return (scene.tints, scene.background);
+    }
+    let turns = (frame.time / TECHNICOLOR_PERIOD).fract();
+    let t = scene.tints;
+    (
+        Tints {
+            dark: hue_turn(t.dark, turns),
+            full: hue_turn(t.full, turns),
+            light: hue_turn(t.light, turns),
+        },
+        hue_turn(scene.background, turns),
+    )
+}
+
 fn attachments(
     device: &wgpu::Device,
     format: wgpu::TextureFormat,
@@ -1435,6 +1473,22 @@ mod rank_tests {
             .iter()
             .min_by_key(|(k, b, v)| adapter_rank(*k, *b, *v, power))
             .unwrap()
+    }
+
+    #[test]
+    fn hue_turn_spins_colours_and_keeps_black_and_white() {
+        let close = |a: [f32; 3], b: [f32; 3]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-5);
+        for turns in [0.0, 0.25, 0.5, 0.9] {
+            assert!(close(hue_turn([0.0; 3], turns), [0.0; 3]));
+            assert!(close(hue_turn([1.0; 3], turns), [1.0; 3]));
+        }
+        // A third of a turn carries red to green and green to blue.
+        assert!(close(hue_turn([1.0, 0.0, 0.0], 1.0 / 3.0), [0.0, 1.0, 0.0]));
+        assert!(close(hue_turn([0.0, 1.0, 0.0], 1.0 / 3.0), [0.0, 0.0, 1.0]));
+        // A whole turn comes back.
+        let orange = [1.0, 0.5, 0.1];
+        assert!(close(hue_turn(orange, 1.0), orange));
+        assert!(!close(hue_turn(orange, 0.5), orange));
     }
 
     #[test]

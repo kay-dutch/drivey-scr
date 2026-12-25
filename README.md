@@ -88,7 +88,8 @@ screen saver control panel open the same dialog:
 - **Look**: the usual dusk; Blueprint, every piece outlined in pale lines
   on Prussian blue, after Drivey.js's wireframe mode; or Retro wireframe,
   a green vector display with every edge glowing and the other cars in
-  red.
+  red; or Technicolor, the usual dusk with its colour slowly turning
+  through the rainbow, once every three minutes.
 - **Screens**: one checkbox per monitor, left to right. Untick the ones
   you want to keep using: on Windows the saver leaves them uncovered and
   the mouse works there without ending it; on macOS, where the system

@@ -38,6 +38,8 @@ pub enum LookArg {
     Blueprint,
     /// A green vector display.
     Retro,
+    /// The colours slowly cycling.
+    Technicolor,
 }
 
 impl From<LookArg> for Look {
@@ -46,6 +48,7 @@ impl From<LookArg> for Look {
             LookArg::Normal => Look::Normal,
             LookArg::Blueprint => Look::Blueprint,
             LookArg::Retro => Look::Retro,
+            LookArg::Technicolor => Look::Technicolor,
         }
     }
 }

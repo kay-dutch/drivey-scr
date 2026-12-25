@@ -46,13 +46,21 @@ pub enum Look {
     /// A green vector display: every edge and crease in glowing lines,
     /// hidden lines removed, the other cars in red.
     Retro,
+    /// The duotone silhouettes with the tint's hue slowly turning through
+    /// every colour (Drivey.js's technicolor effect).
+    Technicolor,
 }
 
 /// The looks in dialog order.
-pub const LOOKS: [Look; 3] = [Look::Normal, Look::Blueprint, Look::Retro];
+pub const LOOKS: [Look; 4] = [
+    Look::Normal,
+    Look::Blueprint,
+    Look::Retro,
+    Look::Technicolor,
+];
 
 /// What the dialogs call the looks, in [`LOOKS`] order.
-pub const LOOK_NAMES: [&str; 3] = ["Normal", "Blueprint", "Retro wireframe"];
+pub const LOOK_NAMES: [&str; 4] = ["Normal", "Blueprint", "Retro wireframe", "Technicolor"];
 
 /// Which of the `connected` screens (left to right) run the saver: their
 /// switches (a screen past the end of `switches` is on), and when none of
@@ -341,7 +349,7 @@ impl Settings {
              #   speed     cruise speed in mph on the usual levels\n\
              #   cars      other cars on the road\n\
              #   dashboard true or false\n\
-             #   look      \"normal\", \"blueprint\" or \"retro\"\n\
+             #   look      \"normal\", \"blueprint\", \"retro\" or \"technicolor\"\n\
              #   fps       frames per second (0 = every vsync)\n\
              #   monitors  [true, false, ...] per screen left to right (missing = on)\n\n{body}"
         ))
@@ -404,6 +412,10 @@ mod tests {
         assert_eq!(
             Settings::parse("look = \"retro\"").unwrap().look,
             Look::Retro
+        );
+        assert_eq!(
+            Settings::parse("look = \"technicolor\"").unwrap().look,
+            Look::Technicolor
         );
     }
 
