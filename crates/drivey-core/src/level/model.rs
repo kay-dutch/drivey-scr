@@ -5,9 +5,11 @@ use std::collections::HashMap;
 
 use glam::{DVec2, DVec3};
 
-use super::{Cityscape, Clouds, Feature, Item, Level, LevelError, LineKind, Part, PartKind, Shape};
+use super::{
+    Cityscape, Clouds, Feature, Item, Level, LevelError, Line, LineKind, Part, PartKind, Shape,
+};
 use crate::math::{fract, sanitize};
-use crate::mesh::{MeshData, Shading, Star, StarKind, Strip, extrude, extrude_strips};
+use crate::mesh::{MeshData, Paint, Shading, Star, StarKind, Strip, extrude, extrude_strips};
 use crate::paths::{Polygon, circle, offset_points_t, offset_sample, square};
 use crate::road::{Road, RoadSpec};
 
@@ -339,15 +341,66 @@ impl Model {
     }
 }
 
+/// Whether `shape` is road paint: light, flat (no height) and made only of
+/// narrow lines, like every level's lane markings.
+fn is_paint(shape: &Shape) -> bool {
+    shape.shade >= 0.5
+        && shape.height == 0.0
+        && !shape.lines.is_empty()
+        && shape.lines.iter().all(|l| l.width <= 0.5)
+}
+
+/// Whether a paint line is the centre line (yellow): within a metre of
+/// the road's middle.
+fn is_centre(line: &Line) -> bool {
+    line.x.abs() < 1.0
+}
+
+/// Whether feature `part` is a crossing's stripe: a light, flat, narrow
+/// box (the zebra crossings).
+fn is_crossing(part: &Part) -> bool {
+    part.kind == PartKind::Box && part.height == 0.0 && part.shade >= 0.5 && part.width <= 0.6
+}
+
+/// A shape's models: one, or for road paint the centre line and the rest
+/// apart, as they take different colours.
 fn model_shape(
     shape: &Shape,
+    roads: &Roads,
+    elevate: Elevation,
+    strips: bool,
+) -> Result<Vec<Model>, LevelError> {
+    if is_paint(shape) {
+        let (centre, rest): (Vec<Line>, Vec<Line>) =
+            shape.lines.iter().cloned().partition(is_centre);
+        return [(centre, Paint::Yellow), (rest, Paint::White)]
+            .into_iter()
+            .filter(|(lines, _)| !lines.is_empty())
+            .map(|(lines, paint)| model_lines(shape, &lines, Some(paint), roads, elevate, strips))
+            .collect();
+    }
+    Ok(vec![model_lines(
+        shape,
+        &shape.lines,
+        None,
+        roads,
+        elevate,
+        strips,
+    )?])
+}
+
+/// `lines` of `shape` as one model.
+fn model_lines(
+    shape: &Shape,
+    lines: &[Line],
+    paint: Option<Paint>,
     roads: &Roads,
     elevate: Elevation,
     strips: bool,
 ) -> Result<Model, LevelError> {
     let mut groups = Vec::new();
     let mut bands = Vec::new();
-    for line in &shape.lines {
+    for line in lines {
         let road = roads.road(&line.road)?;
         let road_length = road.length();
         let p = LineParams {
@@ -381,6 +434,7 @@ fn model_shape(
             shade: shape.shade,
             alpha: shape.alpha,
             fade: shape.fade,
+            paint,
         },
         y: shape.y,
         scale: shape.scale,
@@ -421,6 +475,7 @@ fn model_feature(
             shade: part.shade,
             alpha: part.alpha,
             fade: part.fade,
+            paint: is_crossing(part).then_some(Paint::White),
         };
         let model = |g: LineGeometry| Model {
             groups: vec![g.polygons],
@@ -574,6 +629,7 @@ fn model_cityscape(
                 shade: city.shade,
                 alpha: 1.0,
                 fade: 0.0,
+                paint: None,
             },
             y: 0.0,
             scale: DVec2::ONE,
@@ -598,6 +654,7 @@ fn model_clouds(clouds: &Clouds, rng: &mut fastrand::Rng) -> Model {
             shade: clouds.shade,
             alpha: 1.0,
             fade: 0.0,
+            paint: None,
         },
         y: clouds.altitude,
         scale: DVec2::ONE,
@@ -687,7 +744,7 @@ pub(super) fn model(level: &Level, seed: u64) -> Result<Models, LevelError> {
     let roads_ref = &roads;
     let parallel: Vec<Modelled> = par_map(&level.items, |item| match item {
         Item::Shape(shape) => {
-            Some(model_shape(shape, roads_ref, &elevate, strips).map(|m| (vec![m], Vec::new())))
+            Some(model_shape(shape, roads_ref, &elevate, strips).map(|m| (m, Vec::new())))
         }
         Item::Feature(feature) => Some(model_feature(feature, roads_ref, &elevate, strips)),
         Item::Cityscape(_) | Item::Clouds(_) => None,
@@ -761,6 +818,53 @@ pub(super) fn model(level: &Level, seed: u64) -> Result<Models, LevelError> {
 mod tests {
     use super::*;
     use crate::mesh::Vertex;
+
+    #[test]
+    fn lane_markings_are_paint() {
+        let mut found = Vec::new();
+        for b in crate::levels::BUILTIN {
+            let level = crate::Level::parse(b.text).unwrap();
+            for item in &level.items {
+                if let Item::Shape(s) = item
+                    && is_paint(s)
+                {
+                    found.push(format!("{}:{}", b.name, s.id.as_deref().unwrap_or("?")));
+                }
+            }
+        }
+        let found = found.join(" ");
+        assert!(found.contains("IndustrialZone:whiteLines"), "{found}");
+        assert!(found.contains("Overpass:roadLines"), "{found}");
+        assert!(found.contains("City:roadLines"), "{found}");
+        assert!(found.contains("CliffsideBeach:?"), "{found}");
+        assert!(
+            !found.contains("buildings") && !found.contains("tarmac"),
+            "{found}"
+        );
+        assert!(!found.contains("TrainTracks"), "{found}");
+    }
+
+    #[test]
+    fn centre_lines_are_yellow_and_crossings_white() {
+        let level =
+            crate::Level::parse(crate::levels::builtin("IndustrialZone").unwrap().text).unwrap();
+        let models = level.model(7).unwrap();
+        let count = |paint| {
+            let blink = Paint::blink(Some(paint));
+            models
+                .opaque
+                .vertices
+                .iter()
+                .filter(|v| v.blink == blink)
+                .count()
+        };
+        assert!(count(Paint::Yellow) > 0 && count(Paint::White) > count(Paint::Yellow));
+        let crossings = level.items.iter().find_map(|item| match item {
+            Item::Feature(f) if f.parts.iter().any(is_crossing) => Some(f),
+            _ => None,
+        });
+        assert!(crossings.is_some(), "no crossing stripes");
+    }
 
     #[test]
     fn climbing_bands_have_no_long_triangles() {

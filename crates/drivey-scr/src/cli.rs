@@ -167,6 +167,11 @@ pub struct Cli {
     #[arg(long, value_enum)]
     pub look: Option<LookArg>,
 
+    /// Rain, snow and storms now and then, `true` or `false` (saved
+    /// setting, default true).
+    #[arg(long, value_name = "BOOL")]
+    pub weather: Option<bool>,
+
     /// Frames per second to aim for, 0 = every vsync (saved setting,
     /// default 30).
     #[arg(long, value_name = "FPS")]
@@ -295,6 +300,9 @@ impl Cli {
         }
         if let Some(dashboard) = self.dashboard {
             s.dashboard = dashboard;
+        }
+        if let Some(weather) = self.weather {
+            s.weather = weather;
         }
         if let Some(look) = self.look {
             s.look = look.into();
@@ -430,6 +438,8 @@ mod tests {
             "false",
             "--look",
             "blueprint",
+            "--weather",
+            "false",
         ]);
         let s = cli.settings(Settings::default());
         assert_eq!(s.level, "Tunnel");
@@ -440,6 +450,7 @@ mod tests {
         assert_eq!(s.cars, 16);
         assert!(!s.dashboard);
         assert_eq!(s.look, Look::Blueprint);
+        assert!(!s.weather);
         let cli = Cli::parse_from(["drivey-scr", "--monitors", "off,off"]);
         assert_eq!(
             cli.settings(Settings::default()).monitors,

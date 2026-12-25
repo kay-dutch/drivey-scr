@@ -185,6 +185,7 @@ impl Drive {
             cars = settings.cars,
             dashboard = settings.dashboard,
             look = ?settings.look,
+            weather = settings.weather,
             fps = settings.fps,
             monitors = ?settings.monitors,
             is_preview,
@@ -210,6 +211,7 @@ impl Drive {
             cars: settings.cars,
             dashboard: settings.dashboard,
             look: settings.look,
+            weather: settings.weather,
         };
         let mut drive = Drive {
             settings,
@@ -494,6 +496,7 @@ impl State {
             dashboard: show.loaded.dashboard_matrices(&view),
             cockpit: show.loaded.cockpit_visible(&view),
             look: show.loaded.look,
+            weather: show.loaded.weather.as_ref(),
         };
         let rendered = match &mut self.output {
             Output::Layer(chain) => {
@@ -1096,6 +1099,7 @@ struct SheetIvars {
     cars: Retained<NSPopUpButton>,
     dashboard: Retained<NSButton>,
     look: Retained<NSPopUpButton>,
+    weather: Retained<NSButton>,
     /// One per screen, left to right, toggling freely: ticking the first
     /// again whenever all were off made "screen 2 only" unreachable from
     /// "screen 1 only" (found in NoSignal, 2026-12-10).  All off is
@@ -1174,7 +1178,7 @@ const PATREON_URL: &str = "https://patreon.com/k_dutch";
 impl SettingsSheet {
     /// Build the sheet showing `settings`.
     fn new(settings: Settings, mtm: MainThreadMarker) -> Retained<Self> {
-        let (w, h) = (440.0, 500.0);
+        let (w, h) = (440.0, 534.0);
         // SAFETY: a plain titled panel; the style and backing values are
         // ordinary constants.
         let window = unsafe {
@@ -1327,6 +1331,26 @@ impl SettingsSheet {
             &strings(&LOOK_NAMES),
             LOOKS.iter().position(|&l| l == settings.look).unwrap_or(0) as isize,
         );
+        y -= 34.0;
+        // SAFETY: no target or action; the state is read back on save.
+        let weather = unsafe {
+            NSButton::checkboxWithTitle_target_action(
+                &NSString::from_str("Weather: rain, snow and storms"),
+                None,
+                None,
+                mtm,
+            )
+        };
+        weather.setFrame(NSRect::new(
+            NSPoint::new(180.0, y),
+            NSSize::new(240.0, 26.0),
+        ));
+        weather.setState(if settings.weather {
+            NSControlStateValueOn
+        } else {
+            NSControlStateValueOff
+        });
+        content.addSubview(&weather);
 
         y -= 40.0;
         label("Screens", 20.0, y + 3.0, 160.0);
@@ -1388,6 +1412,7 @@ impl SettingsSheet {
             cars,
             dashboard,
             look,
+            weather,
             screens,
             panel: RefCell::new(None),
         });
@@ -1469,6 +1494,7 @@ impl SettingsSheet {
             camera: MOUNTS.get(index(&iv.camera)).copied().unwrap_or_default(),
             dashboard: iv.dashboard.state() == NSControlStateValueOn,
             look: LOOKS.get(index(&iv.look)).copied().unwrap_or_default(),
+            weather: iv.weather.state() == NSControlStateValueOn,
             // Screens not connected now keep their switches.
             monitors: drivey_core::settings::with_boxes(
                 &Settings::load().monitors,

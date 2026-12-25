@@ -57,6 +57,7 @@ const ID_CAMERA: u16 = 105;
 const ID_DASHBOARD: u16 = 106;
 const ID_LINK: u16 = 107;
 const ID_LOOK: u16 = 108;
+const ID_WEATHER: u16 = 109;
 /// The screen checkboxes: `ID_SCREEN + index`.
 const ID_SCREEN: u16 = 200;
 
@@ -159,6 +160,7 @@ struct Dialog {
     camera: HWND,
     dashboard: HWND,
     look: HWND,
+    weather: HWND,
     /// One checkbox per screen, left to right.
     screens: Vec<HWND>,
     link: HWND,
@@ -195,6 +197,8 @@ impl Dialog {
         s.dashboard =
             unsafe { SendMessageW(self.dashboard, BM_GETCHECK, 0, 0) } as usize == CHECKED;
         s.look = LOOKS.get(pick(self.look)).copied().unwrap_or_default();
+        // SAFETY: a live checkbox of this dialog.
+        s.weather = unsafe { SendMessageW(self.weather, BM_GETCHECK, 0, 0) } as usize == CHECKED;
         s.monitors = with_boxes(&self.settings.monitors, &self.screens_on());
         s.normalized()
     }
@@ -421,7 +425,7 @@ pub fn run(parent: Option<isize>) -> Result<bool> {
     let rows = 8;
     let all = monitors();
     let screen_rows = (all.len() as i32 - 1) / 4;
-    let height = 48 + rows * ROW + 22 * screen_rows + 30 + 44 + 28;
+    let height = 48 + rows * ROW + 22 * screen_rows + 30 + 30 + 44 + 28;
 
     let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU;
     let ex_style: WINDOW_EX_STYLE = WS_EX_DLGMODALFRAME;
@@ -610,6 +614,19 @@ pub fn run(parent: Option<isize>) -> Result<bool> {
     let look_selected = LOOKS.iter().position(|l| *l == settings.look).unwrap_or(0);
     let look = combo(ID_LOOK, y, &look_items, look_selected);
     y += ROW;
+    let weather = child(
+        "BUTTON",
+        "Weather: rain, snow and storms",
+        BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP,
+        ID_WEATHER,
+        control_x,
+        y - 2,
+        control_w,
+        22,
+    );
+    // SAFETY: a live checkbox.
+    unsafe { SendMessageW(weather, BM_SETCHECK, usize::from(settings.weather), 0) };
+    y += 30;
     label("Screens", y);
     // One checkbox per screen, left to right, the primary marked; four
     // to a row.
@@ -696,6 +713,7 @@ pub fn run(parent: Option<isize>) -> Result<bool> {
         camera,
         dashboard,
         look,
+        weather,
         screens,
         link,
         fonts: vec![normal, bold, small],

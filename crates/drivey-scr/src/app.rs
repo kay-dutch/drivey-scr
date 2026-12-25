@@ -751,6 +751,7 @@ impl App {
                     dashboard: show.loaded.dashboard_matrices(&view),
                     cockpit: show.loaded.cockpit_visible(&view),
                     look: show.loaded.look,
+                    weather: show.loaded.weather.as_ref(),
                 };
                 screen.renderer.render(gpu, &show.scene, &frame, &target);
             }
@@ -822,6 +823,7 @@ impl App {
                 dashboard: show.loaded.dashboard_matrices(&view),
                 cockpit: show.loaded.cockpit_visible(&view),
                 look: show.loaded.look,
+                weather: show.loaded.weather.as_ref(),
             };
             let result = render_to_rgba(gpu, &mut renderer, &show.scene, &frame)
                 .and_then(|rgba| drivey_gpu::write_png(std::path::Path::new(&path), &rgba, w, h));

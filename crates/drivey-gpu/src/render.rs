@@ -14,6 +14,7 @@ use drivey_core::dashboard::{DashboardModel, PARTS};
 use drivey_core::mesh::sky_dome;
 use drivey_core::settings::Look;
 use drivey_core::sun::SunPos;
+use drivey_core::weather::{CloudDisc, Streak, Weather};
 use drivey_core::{Level, MeshData, Models, Vertex};
 use glam::DMat4;
 use wgpu::util::DeviceExt;
@@ -224,6 +225,8 @@ struct Uniforms {
     dark_tint: [f32; 4],
     light_tint: [f32; 4],
     background: [f32; 4],
+    /// x = how far road paint goes toward its own colour.
+    paint: [f32; 4],
 }
 
 /// A vertex as uploaded: the position, then shade, alpha, bulge and
@@ -401,6 +404,9 @@ pub struct Frame<'a> {
     pub cockpit: bool,
     /// How to draw it.
     pub look: Look,
+    /// The weather: its clouds, rain or snow, and light (silhouette looks
+    /// only).
+    pub weather: Option<&'a Weather>,
 }
 
 /// The car's model matrix: at its position, heading `angle` (the model
@@ -429,6 +435,9 @@ pub struct Scene {
     pub background: [f32; 3],
     /// The level's ground shade, for palettes other than its own.
     ground: f64,
+    /// Whether the level is a road under an open sky, which the time of
+    /// day colours (the others keep their own).
+    open_sky: bool,
 }
 
 impl Scene {
@@ -486,6 +495,7 @@ impl Scene {
             },
             background: tints.blend(level.ground),
             ground: level.ground,
+            open_sky: drivey_core::weather::suits(level),
             tints,
         }
     }
@@ -639,6 +649,57 @@ struct Offsets {
     cockpit: Option<u32>,
 }
 
+/// A vertex buffer of instances rewritten every frame, grown as needed.
+#[derive(Debug)]
+struct InstanceBuffer {
+    label: &'static str,
+    buffer: Option<wgpu::Buffer>,
+    /// Instances written this frame.
+    count: u32,
+}
+
+impl InstanceBuffer {
+    fn new(label: &'static str) -> InstanceBuffer {
+        InstanceBuffer {
+            label,
+            buffer: None,
+            count: 0,
+        }
+    }
+
+    /// Write `items` as this frame's instances.
+    fn write<T: bytemuck::Pod>(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, items: &[T]) {
+        self.count = items.len() as u32;
+        if items.is_empty() {
+            return;
+        }
+        let bytes: &[u8] = bytemuck::cast_slice(items);
+        let size = bytes.len() as wgpu::BufferAddress;
+        if self.buffer.as_ref().is_none_or(|b| b.size() < size) {
+            self.buffer = Some(device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(self.label),
+                size: size.next_power_of_two(),
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }));
+        }
+        if let Some(buffer) = &self.buffer {
+            queue.write_buffer(buffer, 0, bytes);
+        }
+    }
+
+    /// The buffer, when this frame has instances.
+    fn live(&self) -> Option<(&wgpu::Buffer, u32)> {
+        self.buffer
+            .as_ref()
+            .filter(|_| self.count > 0)
+            .map(|b| (b, self.count))
+    }
+}
+
+/// Vertices of one weather cloud: `CLOUD_SEGMENTS` triangles in the shader.
+const CLOUD_VERTICES: u32 = 64 * 3;
+
 /// Pipelines and size-dependent attachments.
 #[derive(Debug)]
 pub struct Renderer {
@@ -646,6 +707,11 @@ pub struct Renderer {
     opaque_pipeline: wgpu::RenderPipeline,
     blend_pipeline: wgpu::RenderPipeline,
     star_pipeline: wgpu::RenderPipeline,
+    /// The weather's clouds (solid) and its rain, snow and lightning.
+    cloud_pipeline: wgpu::RenderPipeline,
+    streak_pipeline: wgpu::RenderPipeline,
+    weather_clouds: InstanceBuffer,
+    weather_streaks: InstanceBuffer,
     /// The blueprint look: pieces drawn as flat ids, stars too, the
     /// see-through ones apart, then outlined onto the target.
     id_pipeline: wgpu::RenderPipeline,
@@ -794,6 +860,79 @@ impl Renderer {
             multiview_mask: None,
             cache: None,
         });
+        let instanced = |label: &str,
+                         vs: &str,
+                         fs: &str,
+                         buffer: wgpu::VertexBufferLayout<'_>,
+                         blend: Option<wgpu::BlendState>| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some(vs),
+                    compilation_options: Default::default(),
+                    buffers: &[Some(buffer)],
+                },
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    cull_mode: None,
+                    ..Default::default()
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH_FORMAT,
+                    depth_write_enabled: Some(blend.is_none()),
+                    depth_compare: Some(wgpu::CompareFunction::Greater),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: wgpu::MultisampleState {
+                    count: SAMPLES,
+                    ..Default::default()
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some(fs),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format,
+                        blend,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let cloud_pipeline = instanced(
+            "weather clouds",
+            "vs_cloud",
+            "fs_main",
+            wgpu::VertexBufferLayout {
+                array_stride: std::mem::size_of::<CloudDisc>() as wgpu::BufferAddress,
+                step_mode: wgpu::VertexStepMode::Instance,
+                attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32, 2 => Float32],
+            },
+            None,
+        );
+        let streak_pipeline = instanced(
+            "rain and snow",
+            "vs_streak",
+            "fs_streak",
+            wgpu::VertexBufferLayout {
+                array_stride: std::mem::size_of::<Streak>() as wgpu::BufferAddress,
+                step_mode: wgpu::VertexStepMode::Instance,
+                attributes: &wgpu::vertex_attr_array![
+                    0 => Float32x3,
+                    1 => Float32,
+                    2 => Float32x3,
+                    3 => Float32,
+                    4 => Float32,
+                    5 => Float32,
+                ],
+            },
+            Some(wgpu::BlendState::ALPHA_BLENDING),
+        );
         // The blueprint look's passes: ids into an R32Uint texture (no
         // multisampling, ids must not blend), then a full-screen triangle.
         let id_target = [Some(wgpu::ColorTargetState {
@@ -896,6 +1035,10 @@ impl Renderer {
             opaque_pipeline,
             blend_pipeline,
             star_pipeline,
+            cloud_pipeline,
+            streak_pipeline,
+            weather_clouds: InstanceBuffer::new("weather clouds"),
+            weather_streaks: InstanceBuffer::new("rain and snow"),
             id_pipeline,
             glass_id_pipeline,
             star_id_pipeline,
@@ -948,6 +1091,7 @@ impl Renderer {
             dark_tint: v4(tints.dark),
             light_tint: v4(tints.light),
             background: v4(background),
+            paint: [paint_amount(scene, frame), 0.0, 0.0, 0.0],
         }
     }
 
@@ -1034,6 +1178,12 @@ impl Renderer {
         };
         self.uniforms
             .upload(&gpu.device, &gpu.queue, &self.bind_layout);
+        let (clouds, streaks): (&[CloudDisc], &[Streak]) = match frame.weather {
+            Some(w) if !outlined(frame.look) => (&w.discs, &w.streaks),
+            _ => (&[], &[]),
+        };
+        self.weather_clouds.write(&gpu.device, &gpu.queue, clouds);
+        self.weather_streaks.write(&gpu.device, &gpu.queue, streaks);
         match frame.look {
             Look::Normal | Look::Technicolor | Look::TimeOfDay => {
                 self.draw_normal(gpu, scene, frame, target, &at)
@@ -1099,6 +1249,13 @@ impl Renderer {
             // mounts, which a screensaver does not use.
             draw(&mut pass, &scene.sky, at.sky);
             draw(&mut pass, &scene.clouds, at.world);
+            if let Some((buffer, count)) = self.weather_clouds.live() {
+                pass.set_pipeline(&self.cloud_pipeline);
+                pass.set_bind_group(0, &self.uniforms.bind_group, &[at.world]);
+                pass.set_vertex_buffer(0, buffer.slice(..));
+                pass.draw(0..CLOUD_VERTICES, 0..count);
+                pass.set_pipeline(&self.opaque_pipeline);
+            }
             for (car, &offset) in frame.cars.iter().zip(&at.cars) {
                 if let Some(model) = scene.cars.get(car.model) {
                     draw(&mut pass, &model.opaque, offset);
@@ -1111,6 +1268,12 @@ impl Renderer {
                 pass.set_bind_group(0, &self.uniforms.bind_group, &[at.world]);
                 pass.set_vertex_buffer(0, buffer.slice(..));
                 pass.draw(0..6, 0..*count);
+            }
+            if let Some((buffer, count)) = self.weather_streaks.live() {
+                pass.set_pipeline(&self.streak_pipeline);
+                pass.set_bind_group(0, &self.uniforms.bind_group, &[at.world]);
+                pass.set_vertex_buffer(0, buffer.slice(..));
+                pass.draw(0..6, 0..count);
             }
             pass.set_pipeline(&self.blend_pipeline);
             draw(&mut pass, &scene.transparent, at.world);
@@ -1285,32 +1448,34 @@ fn hue_turn(color: [f32; 3], turns: f32) -> [f32; 3] {
 }
 
 /// The light through a day as the sun climbs: (sun height in degrees,
-/// the duotone's full tint, how far its light end rises toward white),
-/// lowest first.  At night even the brightest shades stay a dim lavender.
-const RISING: [(f32, [f32; 3], f32); 7] = [
-    (-18.0, [0.16, 0.09, 0.30], 0.30), // night: dark violet
-    (-11.0, [0.18, 0.15, 0.40], 0.40), // before dawn: indigo
-    (-5.0, [0.62, 0.36, 0.55], 0.70),  // dawn: mauve
-    (0.0, [0.95, 0.52, 0.42], 0.90),   // sunrise: rose
-    (6.0, [1.0, 0.72, 0.38], 1.0),     // early sun: gold
-    (20.0, [0.62, 0.74, 0.88], 1.0),   // morning: pale blue
-    (40.0, [0.52, 0.72, 1.0], 1.0),    // high sun: sky blue
+/// the duotone's full tint, its light end), lowest first.  Bold, saturated
+/// colours like the levels' own tints rather than the real sky's paler
+/// ones; at night even the light end stays a dim violet.
+const RISING: [(f32, [f32; 3], [f32; 3]); 7] = [
+    (-18.0, [0.14, 0.03, 0.40], [0.36, 0.20, 0.75]), // night: dark violet
+    (-11.0, [0.10, 0.10, 0.55], [0.35, 0.35, 0.95]), // before dawn: indigo
+    (-5.0, [0.42, 0.08, 0.75], [0.78, 0.52, 1.0]),   // dawn: purple
+    (0.0, [1.0, 0.30, 0.10], [1.0, 0.85, 0.65]),     // sunrise: red-orange
+    (4.0, [1.0, 0.62, 0.0], [1.0, 0.95, 0.80]),      // early sun: gold
+    (12.0, [0.0, 0.62, 1.0], [1.0, 1.0, 1.0]),       // morning: cyan
+    (40.0, [0.10, 0.42, 1.0], [1.0, 1.0, 1.0]),      // high sun: blue
 ];
 
 /// The light as the sun sinks, like [`RISING`].
-const SETTING: [(f32, [f32; 3], f32); 7] = [
-    (-18.0, [0.16, 0.09, 0.30], 0.30), // night: dark violet
-    (-14.0, [0.22, 0.12, 0.38], 0.40), // late dusk: violet
-    (-8.0, [0.42, 0.22, 0.56], 0.60),  // twilight: violet
-    (-3.0, [0.80, 0.26, 0.36], 0.85),  // dusk: crimson
-    (3.0, [1.0, 0.5, 0.1], 1.0),       // sunset: orange
-    (20.0, [0.80, 0.76, 0.56], 1.0),   // afternoon: hazy gold
-    (40.0, [0.52, 0.72, 1.0], 1.0),    // high sun: sky blue
+const SETTING: [(f32, [f32; 3], [f32; 3]); 8] = [
+    (-18.0, [0.14, 0.03, 0.40], [0.36, 0.20, 0.75]), // night: dark violet
+    (-14.0, [0.30, 0.04, 0.60], [0.55, 0.30, 0.90]), // late dusk: violet
+    (-8.0, [0.40, 0.06, 0.72], [0.72, 0.45, 0.98]),  // twilight: purple
+    (-3.0, [0.88, 0.12, 0.06], [1.0, 0.58, 0.40]),   // dusk: deep red
+    (2.0, [1.0, 0.40, 0.0], [1.0, 0.90, 0.60]),      // sunset: orange
+    (6.0, [1.0, 0.72, 0.08], [1.0, 1.0, 0.90]),      // low sun: gold
+    (14.0, [0.0, 0.58, 1.0], [1.0, 1.0, 1.0]),       // afternoon: sky blue
+    (40.0, [0.10, 0.42, 1.0], [1.0, 1.0, 1.0]),      // high sun: blue
 ];
 
-/// The full tint and lift at sun height `e` on one curve: an eased blend
-/// between the two entries either side, held beyond the ends.
-fn sky_ramp(keys: &[(f32, [f32; 3], f32)], e: f32) -> ([f32; 3], f32) {
+/// The full tint and light end at sun height `e` on one curve: an eased
+/// blend between the two entries either side, held beyond the ends.
+fn sky_ramp(keys: &[(f32, [f32; 3], [f32; 3])], e: f32) -> ([f32; 3], [f32; 3]) {
     let next = keys.iter().position(|&(k, ..)| k > e).unwrap_or(keys.len());
     if next == 0 || next == keys.len() {
         let (_, c, l) = keys[next.min(keys.len() - 1)];
@@ -1319,10 +1484,8 @@ fn sky_ramp(keys: &[(f32, [f32; 3], f32)], e: f32) -> ([f32; 3], f32) {
     let ((e0, c0, l0), (e1, c1, l1)) = (keys[next - 1], keys[next]);
     let t = (e - e0) / (e1 - e0);
     let t = t * t * (3.0 - 2.0 * t);
-    (
-        std::array::from_fn(|i| c0[i] + (c1[i] - c0[i]) * t),
-        l0 + (l1 - l0) * t,
-    )
+    let mix = |a: [f32; 3], b: [f32; 3]| std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t);
+    (mix(c0, c1), mix(l0, l1))
 }
 
 /// The full tint and light end for the sun at `sun`: the rising curve
@@ -1334,16 +1497,84 @@ fn day_light(sun: SunPos) -> ([f32; 3], [f32; 3]) {
     let w = (0.5 + 2.0 * (sun.hour_angle as f32).to_radians().sin()).clamp(0.0, 1.0);
     let w = w * w * (3.0 - 2.0 * w);
     let ((c0, l0), (c1, l1)) = (sky_ramp(&RISING, e), sky_ramp(&SETTING, e));
-    let full: [f32; 3] = std::array::from_fn(|i| c0[i] + (c1[i] - c0[i]) * w);
-    let lift = l0 + (l1 - l0) * w;
-    (full, full.map(|c| c + (1.0 - c) * lift))
+    let mix = |a: [f32; 3], b: [f32; 3]| std::array::from_fn(|i| a[i] + (b[i] - a[i]) * w);
+    (mix(c0, c1), mix(l0, l1))
 }
 
 /// The palette and background colour `frame` is drawn with: the level's,
 /// turned through the hues over time in the technicolor look, or the
-/// sky's colour for where the sun stands now in the time-of-day look.
+/// sky's colour for where the sun stands now in the time-of-day look;
+/// then greyed by clouds and lit by lightning.
 fn palette(scene: &Scene, frame: &Frame<'_>) -> (Tints, [f32; 3]) {
-    if frame.look == Look::TimeOfDay {
+    let (tints, background) = look_palette(scene, frame);
+    match frame.weather {
+        Some(w) if !outlined(frame.look) && (w.overcast > 0.0 || w.flash > 0.0) => {
+            let tints = weathered(tints, w.overcast, w.snowy, w.flash);
+            (tints, tints.blend(scene.ground))
+        }
+        _ => (tints, background),
+    }
+}
+
+/// How far road paint goes toward its own colour by day: most of the way,
+/// so it still carries a little of the scene's hue rather than standing
+/// apart from the sky.
+const PAINT_MIX: f32 = 0.7;
+
+/// How far road paint goes toward its own colour (off-white, the centre
+/// line yellow; see the shader), at most [`PAINT_MIX`]: in the time-of-day
+/// look under an open sky, all the way by day, easing back to the
+/// duotone through sunset, none at night.
+fn paint_amount(scene: &Scene, frame: &Frame<'_>) -> f32 {
+    if frame.look != Look::TimeOfDay || !scene.open_sky {
+        return 0.0;
+    }
+    let e = crate::clock::sun_now().elevation as f32;
+    let t = ((e + 4.0) / 8.0).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t) * PAINT_MIX
+}
+
+/// Whether `look` draws outlines rather than silhouettes (no weather).
+fn outlined(look: Look) -> bool {
+    matches!(look, Look::Blueprint | Look::Retro)
+}
+
+/// `tints` under the weather: greyer and darker as rain clouds cover the
+/// sky, paler under snow clouds, and the sky lit up by lightning behind
+/// silhouettes that stay dark.
+fn weathered(tints: Tints, overcast: f32, snowy: bool, flash: f32) -> Tints {
+    let grey = |c: [f32; 3], level: f32| {
+        let l = (0.3 * c[0] + 0.59 * c[1] + 0.11 * c[2]) * level;
+        [l.min(1.0); 3]
+    };
+    let mix = |a: [f32; 3], b: [f32; 3], t: f32| -> [f32; 3] {
+        std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t)
+    };
+    let o = overcast.clamp(0.0, 1.0);
+    let (full, light) = if snowy {
+        (
+            mix(tints.full, grey(tints.full, 1.1), 0.35 * o),
+            mix(tints.light, [0.9; 3], 0.3 * o),
+        )
+    } else {
+        (
+            mix(tints.full, grey(tints.full, 0.85), 0.4 * o),
+            mix(tints.light, grey(tints.light, 0.7), 0.45 * o),
+        )
+    };
+    let f = flash.clamp(0.0, 1.0);
+    Tints {
+        dark: mix(tints.dark, full, 0.1 * f),
+        full: mix(full, [0.9, 0.92, 1.0], 0.6 * f),
+        light: mix(light, [1.0; 3], f),
+    }
+}
+
+/// The palette and background colour of `frame`'s look, before the
+/// weather.  Time of day colours only roads under an open sky: the tunnel
+/// and the fantasy levels keep their own colours.
+fn look_palette(scene: &Scene, frame: &Frame<'_>) -> (Tints, [f32; 3]) {
+    if frame.look == Look::TimeOfDay && scene.open_sky {
         let (full, light) = day_light(crate::clock::sun_now());
         let tints = Tints {
             full,
@@ -1580,8 +1811,8 @@ mod rank_tests {
         }
         // Deep night: dark violet, and even the light end stays dim.
         let (night, moon) = at(-40.0, 180.0);
-        assert!(night[2] > night[0] && night[0] > night[1] && night[2] < 0.4);
-        assert!(moon.iter().all(|&c| c < 0.7));
+        assert!(night[2] > night[0] && night[0] > night[1] && night[2] < 0.5);
+        assert!(moon[2] > moon[0] && moon.iter().all(|&c| c < 0.8));
         // High sun: the light end is white.
         assert!(close(at(60.0, 0.0).1, [1.0; 3]));
     }
@@ -1602,11 +1833,12 @@ mod rank_tests {
             let start = days_from_civil(y, m, d) as f64 * 86_400.0;
             let light =
                 |minute: i32| day_light(position(start + f64::from(minute) * 60.0, lat, lon));
-            // Dusk moves a channel up to ~0.025 a minute; a jump would be far more.
+            // Dawn at the equator moves a channel up to ~0.045 a minute; a jump
+            // would be far more.
             for minute in 0..1440 {
                 let (a, b) = (light(minute), light(minute + 1));
                 let near =
-                    |x: [f32; 3], y: [f32; 3]| x.iter().zip(y).all(|(p, q)| (p - q).abs() < 0.04);
+                    |x: [f32; 3], y: [f32; 3]| x.iter().zip(y).all(|(p, q)| (p - q).abs() < 0.06);
                 assert!(near(a.0, b.0) && near(a.1, b.1), "{zone} {minute}");
             }
         }
@@ -1625,10 +1857,10 @@ mod rank_tests {
         assert!(tint(6.0)[0] < 0.25);
         let dawn = tint(6.0 + 43.0 / 60.0);
         assert!(dawn[0] > 0.3 && dawn[0] < 0.95);
-        // 10:00: daylight; 17:00, after the 16:51 sunset: crimson, not orange.
+        // 10:00: daylight; 17:00, after the 16:51 sunset: deep red, not orange.
         assert!(tint(10.0)[2] > 0.5);
         let dusk = tint(17.0);
-        assert!(dusk[0] > dusk[1] * 2.0 && dusk[2] > 0.3);
+        assert!(dusk[0] > dusk[1] * 3.0);
     }
 
     #[test]

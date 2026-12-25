@@ -333,6 +333,8 @@ mod tests {
         numbers.sort_unstable();
         numbers.dedup();
         assert_eq!(numbers, (1..=TRIANGLES as u32).collect::<Vec<_>>());
+        // Clear of the number that marks road paint.
+        assert!(light(TRIANGLES - 1) < crate::mesh::Paint::blink(Some(crate::mesh::Paint::Yellow)));
     }
 
     #[test]

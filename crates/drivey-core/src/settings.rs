@@ -125,6 +125,8 @@ pub struct Settings {
     pub dashboard: bool,
     /// How the drive is drawn.
     pub look: Look,
+    /// Rain, snow and storms now and then (silhouette looks).
+    pub weather: bool,
     /// Frames per second to aim for (0 = every vsync). 30 keeps the CPU
     /// cost of presenting down; the macOS bundle runs at 30 anyway.
     pub fps: u32,
@@ -147,6 +149,7 @@ impl Default for Settings {
             cars: 8,
             dashboard: false,
             look: Look::Normal,
+            weather: true,
             fps: 30,
             monitors: Vec::new(),
         }
@@ -360,6 +363,7 @@ impl Settings {
              #   cars      other cars on the road\n\
              #   dashboard true or false\n\
              #   look      \"normal\", \"blueprint\", \"retro\", \"technicolor\" or \"time-of-day\"\n\
+             #   weather   true or false: rain, snow and storms now and then\n\
              #   fps       frames per second (0 = every vsync)\n\
              #   monitors  [true, false, ...] per screen left to right (missing = on)\n\n{body}"
         ))
@@ -526,6 +530,7 @@ mod tests {
         assert_eq!(d.cars, 8);
         assert!(!d.dashboard);
         assert_eq!(d.look, Look::Normal);
+        assert!(d.weather);
         assert_eq!(d.fps, 30);
         assert!(d.monitors.is_empty());
         let dir = std::env::temp_dir().join(format!("drivey-settings-test-{}", std::process::id()));

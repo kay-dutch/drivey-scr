@@ -128,6 +128,7 @@ fn dump(cli: &Cli, settings: &Settings, loader: &Loader, path: &std::path::Path)
             "drove"
         );
     }
+    loaded.step_weather(cli.seconds);
     let gpu = render::Gpu::headless()?;
     let scene = render::Scene::new(&gpu, &loaded.level, &loaded.models, &loaded.car_models);
     if let Some(sizes) = &cli.dump_screens {
@@ -175,6 +176,7 @@ fn dump(cli: &Cli, settings: &Settings, loader: &Loader, path: &std::path::Path)
         dashboard: loaded.dashboard_matrices(&view),
         cockpit: loaded.cockpit_visible(&view),
         look: loaded.look,
+        weather: loaded.weather.as_ref(),
     };
     let rgba = render::render_to_rgba(&gpu, &mut renderer, &scene, &frame)?;
     let ms = started.elapsed().as_secs_f64() * 1000.0;
@@ -234,6 +236,7 @@ fn dump_screens(
             dashboard: loaded.dashboard_matrices(&view),
             cockpit: loaded.cockpit_visible(&view),
             look: loaded.look,
+            weather: loaded.weather.as_ref(),
         };
         let mut renderer = render::Renderer::new(gpu, render::DUMP_FORMAT, w, h);
         let rgba = render::render_to_rgba(gpu, &mut renderer, scene, &frame)?;
@@ -292,6 +295,7 @@ fn main() -> Result<()> {
         cars: settings.cars,
         dashboard: settings.dashboard,
         look: settings.look,
+        weather: settings.weather,
     };
     match mode {
         Mode::Configure { parent } => {

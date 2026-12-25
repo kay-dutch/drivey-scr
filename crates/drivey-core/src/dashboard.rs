@@ -70,6 +70,7 @@ fn flat(groups: &[Vec<Polygon>], shade: f64) -> MeshData {
             shade,
             alpha: 1.0,
             fade: 0.0,
+            paint: None,
         },
     )
 }

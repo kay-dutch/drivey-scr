@@ -1,4 +1,5 @@
-//! The sun right now, for the time-of-day look.
+//! The sun right now, for the time-of-day look, and the season, for the
+//! weather.
 //!
 //! The place is the city of the computer's time zone (its name looked up
 //! in a built-in table), or a plain equator day when the zone is unknown;
@@ -16,6 +17,30 @@ use drivey_core::sun::{self, SunPos};
 pub fn sun_now() -> SunPos {
     let (lat, lon) = *place();
     sun::position(now_unix(), lat, lon)
+}
+
+/// Latitude and longitude (degrees) the sun is judged from: the time
+/// zone's city.
+pub fn place_now() -> (f64, f64) {
+    *place()
+}
+
+/// Seconds since 1970 (UTC) now, or the moment fixed for renders.
+pub fn unix_now() -> f64 {
+    now_unix()
+}
+
+/// Whether weather here and now falls as snow (see
+/// [`drivey_core::weather::snows`]), by the time zone city's latitude and
+/// the local date.
+pub fn snows_now() -> bool {
+    let (lat, _) = *place();
+    let offset = env("DRIVEY_UTC_OFFSET")
+        .and_then(|o| o.parse::<f64>().ok())
+        .unwrap_or_else(utc_offset_hours);
+    let day = ((now_unix() + offset * 3600.0) / 86_400.0).floor() as i64;
+    let (_, month, day) = sun::civil_from_days(day);
+    drivey_core::weather::snows(lat, month, day)
 }
 
 /// The place, worked out once: the city of the tz name, else of Windows'

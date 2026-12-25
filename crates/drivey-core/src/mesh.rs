@@ -158,6 +158,30 @@ pub struct Shading {
     pub alpha: f64,
     /// Distance fade.
     pub fade: f64,
+    /// Road paint (lane markings, crossings), which the time-of-day look
+    /// draws in its own colour by day.
+    pub paint: Option<Paint>,
+}
+
+/// The colour of road paint by day.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Paint {
+    /// Off-white: edge lines, lane lines, crossings.
+    White,
+    /// Yellow: the centre line.
+    Yellow,
+}
+
+impl Paint {
+    /// The [`Vertex::blink`] value that marks this paint rather than a
+    /// cockpit light (whose numbers stay well under both).
+    pub fn blink(paint: Option<Paint>) -> f32 {
+        match paint {
+            None => 0.0,
+            Some(Paint::White) => 1.0,
+            Some(Paint::Yellow) => 254.0 / 255.0,
+        }
+    }
 }
 
 /// Position plus the base height, interpolated by lyon where it has to
@@ -249,7 +273,7 @@ pub fn extrude(groups: &[Vec<Polygon>], height: f64, shading: Shading) -> MeshDa
         alpha: shading.alpha as f32,
         fade: shading.fade as f32,
         bulge,
-        blink: 0.0,
+        blink: Paint::blink(shading.paint),
         id: 0,
     };
     let mut vertices = Vec::new();
@@ -317,7 +341,7 @@ pub fn extrude_strips(strips: &[Strip], height: f64, shading: Shading) -> MeshDa
         alpha: shading.alpha as f32,
         fade: shading.fade as f32,
         bulge: if up { 1.0 } else { -1.0 },
-        blink: 0.0,
+        blink: Paint::blink(shading.paint),
         id: 0,
     };
     // Two triangles over a quad a-b-c-d (in order around it).
@@ -413,6 +437,7 @@ mod tests {
         shade: 0.5,
         alpha: 1.0,
         fade: 0.0,
+        paint: None,
     };
 
     #[test]

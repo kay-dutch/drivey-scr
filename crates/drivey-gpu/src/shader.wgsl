@@ -18,14 +18,17 @@ struct Uniforms {
     dark_tint: vec4<f32>,
     light_tint: vec4<f32>,
     background: vec4<f32>,
+    // x = how far road paint goes toward its own colour (0 = the duotone
+    // like everything else).
+    paint: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
 
 struct VertexIn {
     @location(0) position: vec3<f32>,
-    // shade, alpha, (bulge + 1) / 2, cockpit light number / 255 (0 = none):
-    // bytes read as 0..1.
+    // shade, alpha, (bulge + 1) / 2, cockpit light number / 255 (0 = none,
+    // 255 = white road paint, 254 = yellow): bytes read as 0..1.
     @location(1) packed: vec4<f32>,
     // The fade as 16-bit float bits, the piece's id (the blueprint look).
     @location(2) extra: vec2<u32>,
@@ -41,7 +44,15 @@ struct VertexOut {
     // View-space position before the bulge, for the faces' directions in
     // the outlined looks.
     @location(4) view: vec3<f32>,
+    // Road paint: its shade before the distance fade, negative for the
+    // yellow; 0 for anything else.
+    @location(5) paint: f32,
 };
+
+// Road paint by day: off-white and the centre line's yellow, mixed with
+// the scene's own colour (render.rs PAINT_MIX) so they sit in the picture.
+const PAINT_WHITE: vec3<f32> = vec3<f32>(0.82, 0.82, 0.78);
+const PAINT_YELLOW: vec3<f32> = vec3<f32>(0.92, 0.68, 0.12);
 
 // The cockpit light's glow: a warm amber, kept low.
 const FLASH_COLOR: vec3<f32> = vec3<f32>(1.0, 0.8, 0.25);
@@ -57,7 +68,11 @@ fn vs_main(v: VertexIn) -> VertexOut {
     let shade = v.packed.x;
     var flash = 0.0;
     let light = round(v.packed.w * 255.0);
-    if light > 0.0 {
+    if light == 255.0 {
+        out.paint = max(shade, 1e-3);
+    } else if light == 254.0 {
+        out.paint = -max(shade, 1e-3);
+    } else if light > 0.0 {
         // The cockpit's triangle lights (see drivey_core::cockpit), a slow
         // kaleidoscope: each runs its own 40 s cycle from its own offset:
         // fades in over 4 s, stays lit 16 to 30 s (a new pick each cycle),
@@ -249,6 +264,13 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         color = mix(u.full_tint.rgb, u.light_tint.rgb, shade * 2.0 - 1.0);
     }
     color = mix(color, FLASH_COLOR, in.flash);
+    if in.paint != 0.0 {
+        // The paint's own colour, fading toward the dark tint with
+        // distance as the duotone shade does.
+        let near = clamp(in.shade / abs(in.paint), 0.0, 1.0);
+        let paint = select(PAINT_WHITE, PAINT_YELLOW, in.paint < 0.0);
+        color = mix(color, mix(u.dark_tint.rgb, paint, near), u.paint.x);
+    }
     return vec4<f32>(mix(color, u.background.rgb, u.params.z), in.alpha);
 }
 
@@ -408,4 +430,120 @@ fn fs_retro(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     let uv = at.xy / vec2<f32>(dims) - 0.5;
     color *= 1.0 - 1.1 * dot(uv, uv);
     return vec4<f32>(mix(color, DARK_GREEN, u.params.z), 1.0);
+}
+
+// Weather clouds: flat discs seen from below, one instance each, a fan of
+// CLOUD_SEGMENTS triangles made here (no vertex buffer), shaded like
+// everything else by fs_main.
+struct CloudIn {
+    @location(0) center: vec3<f32>,
+    @location(1) radius: f32,
+    @location(2) shade: f32,
+};
+
+const CLOUD_SEGMENTS: u32 = 64u;
+
+@vertex
+fn vs_cloud(@builtin(vertex_index) index: u32, c: CloudIn) -> VertexOut {
+    let triangle = index / 3u;
+    let corner = index % 3u;
+    var p = c.center;
+    if corner != 0u {
+        let k = f32(triangle + corner - 1u) / f32(CLOUD_SEGMENTS) * 6.28318530718;
+        p += vec3<f32>(cos(k), sin(k), 0.0) * c.radius;
+    }
+    let view_pos = u.model_view * vec4<f32>(p, 1.0);
+    var out: VertexOut;
+    out.clip = u.projection * view_pos;
+    out.shade = c.shade;
+    out.alpha = 1.0;
+    out.flash = 0.0;
+    out.id = 0u;
+    out.view = view_pos.xyz;
+    return out;
+}
+
+// Rain streaks, snowflakes and lightning: a line between two points with
+// round ends, `size` metres wide but never under `min_pixels` (fainter
+// instead), as a screen-space quad round the projected line.
+struct StreakIn {
+    @location(0) a: vec3<f32>,
+    @location(1) size: f32,
+    @location(2) b: vec3<f32>,
+    @location(3) shade: f32,
+    @location(4) alpha: f32,
+    @location(5) min_pixels: f32,
+};
+
+struct StreakOut {
+    @builtin(position) clip: vec4<f32>,
+    // Pixels along the line from its first end, and across it.
+    @location(0) @interpolate(linear) local: vec2<f32>,
+    @location(1) @interpolate(flat) shade: f32,
+    @location(2) @interpolate(flat) alpha: f32,
+    @location(3) @interpolate(flat) half_width: f32,
+    @location(4) @interpolate(flat) span: f32,
+};
+
+// Nearest a streak's end may come, metres in front of the eye.
+const STREAK_NEAR: f32 = 0.1;
+
+@vertex
+fn vs_streak(@builtin(vertex_index) index: u32, s: StreakIn) -> StreakOut {
+    var out: StreakOut;
+    var va = u.model_view * vec4<f32>(s.a, 1.0);
+    var vb = u.model_view * vec4<f32>(s.b, 1.0);
+    // The eye looks down -z: cut the line where it passes behind.
+    if va.z > -STREAK_NEAR && vb.z > -STREAK_NEAR {
+        out.clip = vec4<f32>(0.0, 0.0, -1.0, 1.0);
+        return out;
+    }
+    if va.z > -STREAK_NEAR {
+        va = mix(vb, va, (-STREAK_NEAR - vb.z) / (va.z - vb.z));
+    }
+    if vb.z > -STREAK_NEAR {
+        vb = mix(va, vb, (-STREAK_NEAR - va.z) / (vb.z - va.z));
+    }
+    let ca = u.projection * va;
+    let cb = u.projection * vb;
+    let to_pixels = 0.5 * u.resolution.xy;
+    let sa = ca.xy / ca.w * to_pixels;
+    let sb = cb.xy / cb.w * to_pixels;
+    let focal = u.projection[1][1] * 0.5 * u.resolution.y;
+    let width = s.size * focal / min(ca.w, cb.w);
+    let shown = max(width, s.min_pixels);
+    let half_width = shown * 0.5;
+    var dir = sb - sa;
+    let span = length(dir);
+    if span > 1e-3 {
+        dir = dir / span;
+    } else {
+        dir = vec2<f32>(1.0, 0.0);
+    }
+    let across = vec2<f32>(-dir.y, dir.x);
+    var corners = array<vec2<f32>, 6>(
+        vec2(-1.0, -1.0), vec2(1.0, -1.0), vec2(1.0, 1.0),
+        vec2(-1.0, -1.0), vec2(1.0, 1.0), vec2(-1.0, 1.0),
+    );
+    let c = corners[index];
+    let at_b = c.x > 0.0;
+    let end = select(ca, cb, at_b);
+    let base = select(sa - dir * half_width, sb + dir * half_width, at_b);
+    let pixel = base + across * half_width * c.y;
+    out.clip = vec4<f32>(pixel / to_pixels * end.w, end.z, end.w);
+    out.local = vec2<f32>(select(-half_width, span + half_width, at_b), c.y * half_width);
+    out.shade = s.shade;
+    out.alpha = s.alpha * min(1.0, width / shown);
+    out.half_width = half_width;
+    out.span = span;
+    return out;
+}
+
+@fragment
+fn fs_streak(in: StreakOut) -> @location(0) vec4<f32> {
+    let along = clamp(in.local.x, 0.0, in.span);
+    let d = length(vec2<f32>(in.local.x - along, in.local.y));
+    let cover = 1.0 - smoothstep(in.half_width - 1.0, in.half_width, d);
+    let color = mix(ramp(in.shade), u.background.rgb, u.params.z);
+    return vec4<f32>(color, in.alpha * cover);
 }

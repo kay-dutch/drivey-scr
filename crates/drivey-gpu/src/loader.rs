@@ -9,6 +9,7 @@ use drivey_core::car::DrivingSide;
 use drivey_core::cargen::{CarModel, build_car};
 use drivey_core::dashboard::{Dashboard, PARTS};
 use drivey_core::settings::Look;
+use drivey_core::weather::{self, Forced, Kind, Weather};
 use drivey_core::{Level, Models, Sim, levels};
 use glam::DMat4;
 
@@ -32,6 +33,8 @@ pub struct Loaded {
     pub show_dashboard: bool,
     /// How the drive is drawn.
     pub look: Look,
+    /// The weather, on levels that have it when it is switched on.
+    pub weather: Option<Weather>,
     side: DrivingSide,
 }
 
@@ -51,6 +54,18 @@ impl Loaded {
         self.sim.step(self.models.main_road(), dt);
         self.dashboard.observe(&self.sim.car);
         self.dashboard.update(self.side);
+        self.step_weather(dt);
+    }
+
+    /// Advance the weather by `dt` seconds where the car is now (done by
+    /// [`Loaded::step`]; a dump that drives ahead in one go calls it once).
+    pub fn step_weather(&mut self, dt: f64) {
+        let pose = self.pose();
+        let eye = pose.position.extend(pose.height + EYE_HEIGHT);
+        let velocity = self.sim.car.velocity;
+        if let Some(w) = &mut self.weather {
+            w.step(dt, eye, pose.angle, velocity);
+        }
     }
 
     /// A car's pose on this level: on the road's height and climb there.
@@ -129,6 +144,30 @@ pub struct Loader {
     pub dashboard: bool,
     /// How the drive is drawn.
     pub look: Look,
+    /// Rain, snow and storms now and then.
+    pub weather: bool,
+}
+
+/// About where the eye is above the road, metres (the rain and snow travel
+/// with it).
+const EYE_HEIGHT: f64 = 1.2;
+
+/// Weather wanted regardless of the clock, from `DRIVEY_WEATHER`: `clear`,
+/// `rain`, `storm`, `snow` or `lightning` (for renders).
+fn forced_weather() -> Option<Forced> {
+    let value = std::env::var("DRIVEY_WEATHER").ok()?;
+    match value.trim().to_ascii_lowercase().as_str() {
+        "clear" => Some(Forced::Clear),
+        "rain" => Some(Forced::Kind(Kind::Rain)),
+        "storm" => Some(Forced::Kind(Kind::Storm)),
+        "snow" => Some(Forced::Kind(Kind::Snow)),
+        "lightning" => Some(Forced::Lightning),
+        "" => None,
+        other => {
+            tracing::warn!(value = other, "DRIVEY_WEATHER not understood");
+            None
+        }
+    }
 }
 
 impl Loader {
@@ -188,6 +227,27 @@ impl Loader {
         );
         let mut rng = fastrand::Rng::with_seed(seed ^ 0xCA12);
         let car_models: Vec<CarModel> = (0..=others).map(|_| build_car(&mut rng)).collect();
+        let weather = (self.weather && weather::suits(&level)).then(|| {
+            // The clouds spread over the main road and well past it.
+            let road = models.main_road();
+            let points: Vec<glam::DVec2> =
+                (0..64).map(|i| road.point(f64::from(i) / 64.0)).collect();
+            let center = points.iter().copied().sum::<glam::DVec2>() / points.len() as f64;
+            let reach = points
+                .iter()
+                .map(|p| p.distance(center))
+                .fold(0.0, f64::max);
+            Weather::new(
+                center,
+                reach,
+                weather::CloudLook::of(&level),
+                seed,
+                crate::clock::unix_now(),
+                crate::clock::place_now(),
+                crate::clock::snows_now(),
+                forced_weather(),
+            )
+        });
         tracing::info!(
             level = %level.name,
             name,
@@ -207,6 +267,7 @@ impl Loader {
             dashboard: Dashboard::new(self.side),
             show_dashboard: self.dashboard,
             look: self.look,
+            weather,
             side: self.side,
         })
     }
@@ -225,6 +286,7 @@ mod tests {
             cars: 3,
             dashboard: true,
             look: Look::Normal,
+            weather: true,
         };
         let loaded = loader.load("tunnel", 1).unwrap();
         assert_eq!(loaded.level.name, "The Tunnel");
@@ -259,9 +321,14 @@ mod tests {
             cars: 0,
             dashboard: false,
             look: Look::Normal,
+            weather: false,
         };
         assert!((loaded.sim.cruise_speed - 31.29).abs() < 0.01);
         assert_eq!(dir.load("Overpass", 1).unwrap().level.name, "Overpass");
+        // Weather where the sky is open, when it is on.
+        assert!(loaded.weather.is_none());
+        assert!(dir.load("Overpass", 1).unwrap().weather.is_none());
+        assert!(loader.load("IndustrialZone", 1).unwrap().weather.is_some());
         assert!(dir.load("nope", 1).is_err());
     }
 }
