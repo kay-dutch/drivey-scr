@@ -51,10 +51,10 @@ struct VertexOut {
     // Road paint: its shade before the distance fade, negative for the
     // yellow; 0 for anything else.
     @location(5) paint: f32,
-    // A light (shade 1 before the distance fade): 1 for street lamps and
-    // the cars' headlights, 2 for the obstruction lights high on tall
-    // structures (the smokestacks), else 0.  Not the sky (blink 253), whose
-    // shade can pass 1 too.
+    // A light: 1 for street lamps and the cars' headlights (shade 1 before
+    // the distance fade), 2 for the obstruction lights high on tall
+    // structures (the smokestacks), 3 for a train's window, 4 for its
+    // headlamp, else 0.  Not the sky (blink 253), whose shade can pass 1 too.
     @location(6) lamp: f32,
 };
 
@@ -90,7 +90,7 @@ fn vs_main(v: VertexIn) -> VertexOut {
         out.paint = max(shade, 1e-3);
     } else if light == 254.0 {
         out.paint = -max(shade, 1e-3);
-    } else if light > 0.0 && light < 253.0 {
+    } else if light > 0.0 && light < 251.0 {
         // The cockpit's triangle lights (see drivey_core::cockpit), a slow
         // kaleidoscope: each runs its own 40 s cycle from its own offset:
         // fades in over 4 s, stays lit 16 to 30 s (a new pick each cycle),
@@ -108,6 +108,9 @@ fn vs_main(v: VertexIn) -> VertexOut {
     out.shade = clamp(shade - fade * screen_z / u.resolution.y, 0.0, 1.0);
     if light == 0.0 && shade >= 0.99 {
         out.lamp = select(1.0, 2.0, v.position.z > OBSTRUCTION_HEIGHT);
+    } else if light == 251.0 || light == 252.0 {
+        // A train's coach window (251) or headlamp (252), lit after sunset.
+        out.lamp = light - 248.0;
     }
     out.alpha = v.packed.y;
     out.id = v.extra.y;
@@ -144,7 +147,8 @@ struct StarOut {
     @location(2) alpha: f32,
     @location(3) @interpolate(flat) kind: f32,
     @location(4) @interpolate(flat) seed: f32,
-    // A holiday bulb's colour: 0 warm white, 1 red, 2 green, 3 yellow.
+    // A holiday bulb's colour: 0 warm white, 1 red, 2 green, 3 yellow; a
+    // lantern's flame radius in sprite units.
     @location(5) @interpolate(flat) colour: f32,
 };
 
@@ -155,6 +159,18 @@ const MAX_STAR_SCREEN: f32 = 0.006;
 const JET_LENGTH: f32 = 4.0;
 // A holiday bulb's warm white.
 const BULB_WARM: vec3<f32> = vec3<f32>(1.0, 0.84, 0.55);
+// An oil lantern's flame and its glow.
+const LANTERN_FLAME: vec3<f32> = vec3<f32>(1.0, 0.86, 0.5);
+const LANTERN_GLOW: vec3<f32> = vec3<f32>(1.0, 0.62, 0.22);
+// The least a far lantern keeps of its brightness: a point of light
+// stays visible however small its glow becomes.
+const LANTERN_FAR: f32 = 0.8;
+// A lantern's least radius on screen, pixels: a far town still shows its
+// lights.
+const LANTERN_PIXELS: f32 = 3.0;
+// A lantern's flame: a fifth of its glow's radius, but never under this
+// many pixels, so a far one is a bright point rather than a smudge.
+const FLAME_PIXELS: f32 = 1.5;
 // A coloured string's red, green and yellow.
 const BULB_RED: vec3<f32> = vec3<f32>(1.0, 0.18, 0.12);
 const BULB_GREEN: vec3<f32> = vec3<f32>(0.2, 0.9, 0.3);
@@ -186,14 +202,17 @@ fn vs_star(@builtin(vertex_index) index: u32, s: StarIn) -> StarOut {
     // length in units of half the screen height).
     let w = max(clip.w, 1e-4);
     let pixels = 0.5 * s.size * u.projection[1][1] * 0.5 * u.resolution.y / w;
-    var shown = max(pixels, MIN_STAR_PIXELS);
+    var shown = max(pixels, select(MIN_STAR_PIXELS, LANTERN_PIXELS, kind > 3.5));
     // An ordinary star the path happens to pass right by (a hairpin brings
     // the camera within metres of one) would fill a corner like a moon;
     // it stays a dot of at most this radius instead.
-    if kind < 0.5 || kind > 2.5 {
+    if kind < 0.5 || (kind > 2.5 && kind < 3.5) {
         shown = min(shown, MAX_STAR_SCREEN * u.resolution.y);
     }
-    let dim = min(1.0, pixels / shown);
+    var dim = min(1.0, pixels / shown);
+    if kind > 3.5 {
+        dim = max(dim, LANTERN_FAR);
+    }
     clip = vec4<f32>(clip.xy + turned * shown * 2.0 / u.resolution.xy * clip.w, clip.zw);
     var out: StarOut;
     out.clip = clip;
@@ -203,6 +222,9 @@ fn vs_star(@builtin(vertex_index) index: u32, s: StarIn) -> StarOut {
     out.kind = kind;
     out.seed = s.extra.y;
     out.colour = s.extra.z;
+    if kind > 3.5 {
+        out.colour = min(max(0.2 * pixels, FLAME_PIXELS) / shown, 0.6);
+    }
     return out;
 }
 
@@ -233,6 +255,20 @@ fn fs_star(in: StarOut) -> @location(0) vec4<f32> {
     let t = u.params.w;
     var color: vec3<f32>;
     var cover: f32;
+    if in.kind > 3.5 {
+        // An oil lantern: a bright flame in a soft warm glow, flickering
+        // a little; lit after sunset (resolution.z) in the Cartoon look
+        // (paint.y), out otherwise.
+        let d = length(in.local);
+        let edge = max(fwidth(d), 1e-4);
+        let flicker = 0.9 + 0.06 * sin(t * 7.3 + in.seed) + 0.04 * sin(t * 13.1 + in.seed * 1.7);
+        let flame = 1.0 - smoothstep(in.colour - edge, in.colour + edge, d);
+        let glow = 0.75 * exp(-4.0 * d * d) * (1.0 - smoothstep(0.7, 1.0, d));
+        let lit = u.resolution.z * u.paint.y * flicker;
+        color = mix(LANTERN_GLOW, LANTERN_FLAME, flame);
+        cover = max(flame, glow) * lit;
+        return vec4<f32>(mix(color, u.background.rgb, u.params.z), in.alpha * cover);
+    }
     if in.kind > 2.5 {
         // A holiday bulb: a round dot, warm white (or the palette's light
         // end, whitened, in the looks that keep their own colours), each
@@ -323,10 +359,15 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
             light = select(LAMP_WHITE, OBSTRUCTION_RED, in.lamp > 1.5);
         }
         color = mix(u.full_tint.rgb, light, shade * 2.0 - 1.0);
-        if in.lamp > 1.5 && u.paint.y > 0.5 {
+        if in.lamp > 1.5 && in.lamp < 2.5 && u.paint.y > 0.5 {
             let off = mix(u.dark_tint.rgb, u.full_tint.rgb, OBSTRUCTION_OFF_SHADE * 2.0);
             color = mix(off, color, u.resolution.z);
         }
+    }
+    if in.lamp > 2.5 && u.paint.y > 0.5 {
+        // A train's window (3) or headlamp (4): its own shade by day, lit
+        // after sunset.
+        color = mix(color, select(BULB_WARM, LAMP_WHITE, in.lamp > 3.5), u.resolution.z);
     }
     color = mix(color, FLASH_COLOR, in.flash);
     if in.paint != 0.0 {
@@ -383,7 +424,8 @@ const STAR_IDS: u32 = 64000u;
 
 @fragment
 fn fs_star_id(in: StarOut) -> @location(0) u32 {
-    if length(in.local) > 0.9 {
+    // Lanterns are lights, not shapes: the outlined looks leave them out.
+    if length(in.local) > 0.9 || in.kind > 3.5 {
         discard;
     }
     return STAR_IDS + u32(abs(in.seed) * 1000.0) % 1000u;

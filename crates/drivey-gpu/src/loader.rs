@@ -9,7 +9,9 @@ use drivey_core::car::DrivingSide;
 use drivey_core::cargen::{CarModel, build_car};
 use drivey_core::dashboard::{Dashboard, PARTS};
 use drivey_core::settings::Look;
+use drivey_core::train::{self, Trains};
 use drivey_core::weather::{self, Forced, Kind, Weather};
+use drivey_core::west;
 use drivey_core::{Level, Models, Sim, levels};
 use glam::DMat4;
 
@@ -35,6 +37,10 @@ pub struct Loaded {
     pub look: Look,
     /// The weather, on levels that have it when it is switched on.
     pub weather: Option<Weather>,
+    /// The steam trains, on the railway level when traffic is on.
+    pub trains: Option<Trains>,
+    /// Index of the first train model in `car_models`.
+    train_models: usize,
     side: DrivingSide,
 }
 
@@ -52,9 +58,34 @@ impl Loaded {
     /// Advance the cars by a frame interval, and the dashboard with them.
     pub fn step(&mut self, dt: f64) {
         self.sim.step(self.models.main_road(), dt);
+        self.step_trains(dt);
         self.dashboard.observe(&self.sim.car);
         self.dashboard.update(self.side);
         self.step_weather(dt);
+    }
+
+    /// Drive `seconds` ahead at a fixed 60 Hz, the trains too (for a
+    /// dump; the dashboard and the weather are left as they are).
+    pub fn drive(&mut self, seconds: f64) {
+        let steps = (seconds * 60.0).round().max(0.0) as usize;
+        for _ in 0..steps {
+            self.sim.step(self.models.main_road(), 1.0 / 60.0);
+            self.step_trains(1.0 / 60.0);
+        }
+    }
+
+    fn step_trains(&mut self, dt: f64) {
+        if let Some(trains) = &mut self.trains {
+            let road = self.models.main_road();
+            let me = self.sim.along() * road.length();
+            let speed = self.sim.car.velocity.length();
+            trains.step(dt, road, &self.level, me, speed);
+        }
+    }
+
+    /// The trains' steam now (none off the railway).
+    pub fn smoke(&self) -> &[drivey_core::weather::Streak] {
+        self.trains.as_ref().map_or(&[], |t| t.smoke())
     }
 
     /// Advance the weather by `dt` seconds where the car is now (done by
@@ -105,8 +136,9 @@ impl Loaded {
         self.show_dashboard && view.mount == Mount::Driver && view.yaw == 0.0
     }
 
-    /// The cars to draw for `view`: the others, plus the own car when
-    /// the camera is outside it.
+    /// The cars to draw for `view`: the others and any train, plus the
+    /// own car when the camera is outside it (not on the railway, which
+    /// has trains instead of cars).
     pub fn car_instances(&self, view: &View) -> Vec<CarInstance> {
         let mut cars: Vec<CarInstance> = self
             .sim
@@ -118,7 +150,18 @@ impl Loaded {
                 pose: self.on_road(car),
             })
             .collect();
-        if matches!(view.mount, Mount::Hood | Mount::Chase) {
+        if let Some(trains) = &self.trains {
+            cars.extend(
+                trains
+                    .wagons(self.models.main_road(), &self.level)
+                    .into_iter()
+                    .map(|(wagon, pose)| CarInstance {
+                        model: self.train_models + wagon.model(),
+                        pose,
+                    }),
+            );
+        }
+        if matches!(view.mount, Mount::Hood | Mount::Chase) && !train::runs_on(&self.level) {
             cars.push(CarInstance {
                 model: 0,
                 pose: self.on_road(&self.sim.car),
@@ -172,6 +215,19 @@ fn forced_weather() -> Option<Forced> {
     }
 }
 
+/// `DRIVEY_TRAIN=<metres>`: the first train appears at once, that far
+/// ahead, for checking by eye.
+fn forced_train() -> Option<f64> {
+    let value = std::env::var("DRIVEY_TRAIN").ok()?;
+    match value.trim().parse::<f64>() {
+        Ok(metres) if metres > 0.0 => Some(metres),
+        _ => {
+            tracing::warn!(value, "DRIVEY_TRAIN not understood (metres ahead)");
+            None
+        }
+    }
+}
+
 impl Loader {
     /// The level text for `name`: a file path as given, a file in
     /// `levels_dir`, or the built-in copy.
@@ -212,7 +268,8 @@ impl Loader {
             ..drivey_core::Settings::default()
         }
         .target_speed(level.cruise_speed);
-        let others = if level.traffic {
+        let railway = train::runs_on(&level);
+        let others = if level.traffic && !railway {
             self.cars.min(64) as usize
         } else {
             0
@@ -227,8 +284,21 @@ impl Loader {
             others,
             seed,
         );
+        let mut sim = sim;
+        if railway {
+            sim.put_on_rails(models.main_road());
+        }
         let mut rng = fastrand::Rng::with_seed(seed ^ 0xCA12);
-        let car_models: Vec<CarModel> = (0..=others).map(|_| build_car(&mut rng)).collect();
+        let mut car_models: Vec<CarModel> = (0..=others).map(|_| build_car(&mut rng)).collect();
+        let train_models = car_models.len();
+        // Trains when there is traffic at all; on the other track: the car
+        // keeps `lane_width / 2` to its side of the centre line.
+        let trains = (railway && level.traffic && self.cars > 0).then(|| {
+            car_models.extend(train::build_models());
+            let lane = -self.side.sign() * level.lane_width * 0.5;
+            let towns = west::town_places(models.main_road(), seed);
+            Trains::new(seed, lane, forced_train()).keeping_clear_of(&towns, west::TOWN_REACH)
+        });
         let weather = (self.weather && weather::suits(&level)).then(|| {
             // The clouds spread over the main road and well past it.
             let road = models.main_road();
@@ -270,6 +340,8 @@ impl Loader {
             show_dashboard: self.dashboard,
             look: self.look,
             weather,
+            trains,
+            train_models,
             side: self.side,
         })
     }
@@ -278,6 +350,41 @@ impl Loader {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_railway_has_trains_instead_of_cars() {
+        let loader = Loader {
+            levels_dir: None,
+            side: DrivingSide::Right,
+            speed_mph: 70.0,
+            cars: 8,
+            dashboard: false,
+            look: Look::Normal,
+            weather: false,
+        };
+        let mut loaded = loader.load("TrainTracks", 4).unwrap();
+        assert!(loaded.sim.others.is_empty());
+        assert!(loaded.trains.is_some());
+        // The own car plus an engine, a tender and a coach.
+        assert_eq!(loaded.car_models.len(), 4);
+        assert!(loaded.car_instances(&View::plain(Mount::Chase)).is_empty());
+        // The first train comes within a minute and a half, with steam.
+        let mut seen = false;
+        for _ in 0..90 {
+            loaded.drive(1.0);
+            let cars = loaded.car_instances(&View::plain(Mount::Driver));
+            if !cars.is_empty() {
+                assert!(cars.iter().all(|c| (1..4).contains(&c.model)));
+                assert!(!loaded.smoke().is_empty());
+                seen = true;
+                break;
+            }
+        }
+        assert!(seen);
+        // No traffic, no trains.
+        let quiet = Loader { cars: 0, ..loader };
+        assert!(quiet.load("TrainTracks", 4).unwrap().trains.is_none());
+    }
 
     #[test]
     fn built_in_and_file_levels_load() {

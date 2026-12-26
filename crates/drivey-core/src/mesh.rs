@@ -49,6 +49,9 @@ pub enum StarKind {
     Neutron = 2,
     /// A holiday bulb: a warm white dot, twinkling.
     Bulb = 3,
+    /// An oil lantern: a warm dot in a soft glow, flickering a little,
+    /// lit after sunset in the Cartoon look.
+    Lantern = 4,
 }
 
 /// A star: drawn by the shader as a sprite that always faces the camera

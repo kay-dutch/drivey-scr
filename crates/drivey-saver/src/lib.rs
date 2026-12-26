@@ -497,6 +497,7 @@ impl State {
             cockpit: show.loaded.cockpit_visible(&view),
             look: show.loaded.look,
             weather: show.loaded.weather.as_ref(),
+            smoke: show.loaded.smoke(),
         };
         let rendered = match &mut self.output {
             Output::Layer(chain) => {

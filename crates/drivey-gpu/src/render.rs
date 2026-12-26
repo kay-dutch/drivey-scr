@@ -410,6 +410,8 @@ pub struct Frame<'a> {
     /// The weather: its clouds, rain or snow, and light (silhouette looks
     /// only).
     pub weather: Option<&'a Weather>,
+    /// Steam from a train's chimney (silhouette looks only).
+    pub smoke: &'a [Streak],
 }
 
 /// The car's model matrix: at its position, heading `angle` (the model
@@ -443,6 +445,9 @@ pub struct Scene {
     /// Whether the level is a road under an open sky, which the time of
     /// day colours (the others keep their own).
     open_sky: bool,
+    /// Whether the land keeps the level's own colour in the Cartoon look,
+    /// lit by the time of day, while the sky takes the sky's colours.
+    own_land: bool,
 }
 
 impl Scene {
@@ -510,6 +515,7 @@ impl Scene {
             background: tints.blend(level.ground),
             ground: level.ground,
             open_sky: drivey_core::weather::suits(level),
+            own_land: drivey_core::west::runs_on(level),
             tints,
         }
     }
@@ -658,6 +664,8 @@ impl IdTarget {
 struct Offsets {
     world: u32,
     sky: u32,
+    /// World space in the sky's palette: clouds and the night sky.
+    clouds: u32,
     cars: Vec<u32>,
     dashboard: Vec<u32>,
     cockpit: Option<u32>,
@@ -727,6 +735,7 @@ pub struct Renderer {
     weather_clouds: InstanceBuffer,
     weather_streaks: InstanceBuffer,
     weather_stars: InstanceBuffer,
+    smoke: InstanceBuffer,
     /// The blueprint look: pieces drawn as flat ids, stars too, the
     /// see-through ones apart, then outlined onto the target.
     id_pipeline: wgpu::RenderPipeline,
@@ -1058,6 +1067,7 @@ impl Renderer {
             weather_clouds: InstanceBuffer::new("weather clouds"),
             weather_streaks: InstanceBuffer::new("rain and snow"),
             weather_stars: InstanceBuffer::new("night sky"),
+            smoke: InstanceBuffer::new("steam"),
             id_pipeline,
             glass_id_pipeline,
             star_id_pipeline,
@@ -1087,7 +1097,17 @@ impl Renderer {
     }
 
     fn uniforms(&self, model_view: DMat4, scene: &Scene, frame: &Frame<'_>) -> Uniforms {
-        let (tints, background) = palette(scene, frame);
+        self.uniforms_in(model_view, palette(scene, frame, Part::Land), scene, frame)
+    }
+
+    /// [`Self::uniforms`] with the palette and background given.
+    fn uniforms_in(
+        &self,
+        model_view: DMat4,
+        (tints, background): (Tints, [f32; 3]),
+        scene: &Scene,
+        frame: &Frame<'_>,
+    ) -> Uniforms {
         let aspect = f64::from(self.width) / f64::from(self.height);
         let (fov_y, fade, time) = (frame.view.fov_y, frame.fade, frame.time);
         let v4 = |c: [f32; 3]| [c[0], c[1], c[2], 1.0];
@@ -1160,14 +1180,18 @@ impl Renderer {
     ) {
         let matrix = camera::view_matrix(&frame.pose, &frame.view);
         let world = self.uniforms(matrix, scene, frame);
-        let sky = self.uniforms(
+        let sky_palette = palette(scene, frame, Part::Sky);
+        let sky = self.uniforms_in(
             matrix * camera::sky_model(&frame.pose, &frame.view),
+            sky_palette,
             scene,
             frame,
         );
+        let clouds = self.uniforms_in(matrix, sky_palette, scene, frame);
         self.uniforms.staging.clear();
         let world = self.uniforms.push(&world);
         let sky = self.uniforms.push(&sky);
+        let clouds = self.uniforms.push(&clouds);
         let cars = frame
             .cars
             .iter()
@@ -1200,6 +1224,7 @@ impl Renderer {
         let at = Offsets {
             world,
             sky,
+            clouds,
             cars,
             dashboard,
             cockpit,
@@ -1214,6 +1239,12 @@ impl Renderer {
         self.weather_clouds.write(&gpu.device, &gpu.queue, clouds);
         self.weather_streaks.write(&gpu.device, &gpu.queue, streaks);
         self.weather_stars.write(&gpu.device, &gpu.queue, stars);
+        let smoke = if outlined(frame.look) {
+            &[]
+        } else {
+            frame.smoke
+        };
+        self.smoke.write(&gpu.device, &gpu.queue, smoke);
         match frame.look {
             Look::Normal | Look::Technicolor | Look::Cartoon => {
                 self.draw_normal(gpu, scene, frame, target, &at)
@@ -1231,7 +1262,7 @@ impl Renderer {
         target: &wgpu::TextureView,
         at: &Offsets,
     ) {
-        let (_, bg) = palette(scene, frame);
+        let (_, bg) = palette(scene, frame, Part::Land);
         let mut encoder = gpu
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -1278,10 +1309,10 @@ impl Renderer {
             // Drivey.js hides the sky only from the aerial and satellite
             // mounts, which a screensaver does not use.
             draw(&mut pass, &scene.sky, at.sky);
-            draw(&mut pass, &scene.clouds, at.world);
+            draw(&mut pass, &scene.clouds, at.clouds);
             if let Some((buffer, count)) = self.weather_clouds.live() {
                 pass.set_pipeline(&self.cloud_pipeline);
-                pass.set_bind_group(0, &self.uniforms.bind_group, &[at.world]);
+                pass.set_bind_group(0, &self.uniforms.bind_group, &[at.clouds]);
                 pass.set_vertex_buffer(0, buffer.slice(..));
                 pass.draw(0..CLOUD_VERTICES, 0..count);
                 pass.set_pipeline(&self.opaque_pipeline);
@@ -1309,11 +1340,17 @@ impl Renderer {
             }
             if let Some((buffer, count)) = self.weather_stars.live() {
                 pass.set_pipeline(&self.star_pipeline);
-                pass.set_bind_group(0, &self.uniforms.bind_group, &[at.world]);
+                pass.set_bind_group(0, &self.uniforms.bind_group, &[at.clouds]);
                 pass.set_vertex_buffer(0, buffer.slice(..));
                 pass.draw(0..6, 0..count);
             }
             if let Some((buffer, count)) = self.weather_streaks.live() {
+                pass.set_pipeline(&self.streak_pipeline);
+                pass.set_bind_group(0, &self.uniforms.bind_group, &[at.world]);
+                pass.set_vertex_buffer(0, buffer.slice(..));
+                pass.draw(0..6, 0..count);
+            }
+            if let Some((buffer, count)) = self.smoke.live() {
                 pass.set_pipeline(&self.streak_pipeline);
                 pass.set_bind_group(0, &self.uniforms.bind_group, &[at.world]);
                 pass.set_vertex_buffer(0, buffer.slice(..));
@@ -1545,12 +1582,22 @@ fn day_light(sun: SunPos) -> ([f32; 3], [f32; 3]) {
     (mix(c0, c1), mix(l0, l1))
 }
 
-/// The palette and background colour `frame` is drawn with: the level's,
-/// turned through the hues over time in the technicolor look, or the
-/// sky's colour for where the sun stands now in the Cartoon look;
+/// Which part of the scene a palette colours: they differ only in the
+/// Cartoon look on levels that keep their own land colour.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Part {
+    /// The ground and everything on it; also the clear colour.
+    Land,
+    /// The sky dome, clouds and the night sky.
+    Sky,
+}
+
+/// The palette and background colour `part` of `frame` is drawn with: the
+/// level's, turned through the hues over time in the technicolor look, or
+/// the sky's colour for where the sun stands now in the Cartoon look;
 /// then greyed by clouds and lit by lightning.
-fn palette(scene: &Scene, frame: &Frame<'_>) -> (Tints, [f32; 3]) {
-    let (tints, background) = look_palette(scene, frame);
+fn palette(scene: &Scene, frame: &Frame<'_>, part: Part) -> (Tints, [f32; 3]) {
+    let (tints, background) = look_palette(scene, frame, part);
     match frame.weather {
         Some(w) if !outlined(frame.look) && (w.overcast > 0.0 || w.flash > 0.0) => {
             let tints = weathered(tints, w.overcast, w.snowy, w.flash);
@@ -1641,12 +1688,36 @@ fn weathered(tints: Tints, overcast: f32, snowy: bool, flash: f32) -> Tints {
     }
 }
 
-/// The palette and background colour of `frame`'s look, before the
-/// weather.  The Cartoon look colours only roads under an open sky: the tunnel
-/// and the fantasy levels keep their own colours.
-fn look_palette(scene: &Scene, frame: &Frame<'_>) -> (Tints, [f32; 3]) {
+/// How far the land's colour goes toward the sky's at night, on levels
+/// that keep their own land colour in the Cartoon look.
+const LAND_NIGHT_SKY: f32 = 0.3;
+
+/// The land's full tint in the Cartoon look on levels that keep their own
+/// colour: the level's `tint` lit by the sky's `light`, drawn toward the
+/// sky's colour `sky` as the sun sinks below the horizon `elevation`
+/// degrees, all the way 12° down.
+fn land_light(tint: [f32; 3], sky: [f32; 3], light: [f32; 3], elevation: f32) -> [f32; 3] {
+    let t = (-elevation / 12.0).clamp(0.0, 1.0);
+    let night = LAND_NIGHT_SKY * t * t * (3.0 - 2.0 * t);
+    std::array::from_fn(|i| {
+        let lit = tint[i] * light[i];
+        lit + (sky[i] - lit) * night
+    })
+}
+
+/// The palette and background colour of `part` in `frame`'s look, before
+/// the weather.  The Cartoon look colours only roads under an open sky:
+/// the tunnel and the fantasy levels keep their own colours; where the
+/// land keeps its own colour, only the sky takes the sky's.
+fn look_palette(scene: &Scene, frame: &Frame<'_>, part: Part) -> (Tints, [f32; 3]) {
     if frame.look == Look::Cartoon && scene.open_sky {
-        let (full, light) = day_light(crate::clock::sun_now());
+        let sun = crate::clock::sun_now();
+        let (sky, light) = day_light(sun);
+        let full = if scene.own_land && part == Part::Land {
+            land_light(scene.tints.full, sky, light, sun.elevation as f32)
+        } else {
+            sky
+        };
         let tints = Tints {
             full,
             light,

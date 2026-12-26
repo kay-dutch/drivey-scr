@@ -19,7 +19,9 @@ pub mod road;
 pub mod schedule;
 pub mod settings;
 pub mod sun;
+pub mod train;
 pub mod weather;
+pub mod west;
 
 pub use car::{Car, Controls, DrivingSide, Sim};
 pub use level::{Level, LevelError, Models};

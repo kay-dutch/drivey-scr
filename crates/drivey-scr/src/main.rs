@@ -119,7 +119,7 @@ fn dump(cli: &Cli, settings: &Settings, loader: &Loader, path: &std::path::Path)
     let mut loaded = loader.load(&name, seed)?;
     if cli.seconds > 0.0 {
         let started = Instant::now();
-        loaded.sim.run(loaded.models.main_road(), cli.seconds);
+        loaded.drive(cli.seconds);
         tracing::info!(
             seconds = cli.seconds,
             along = format_args!("{:.3}", loaded.sim.along()),
@@ -177,6 +177,7 @@ fn dump(cli: &Cli, settings: &Settings, loader: &Loader, path: &std::path::Path)
         cockpit: loaded.cockpit_visible(&view),
         look: loaded.look,
         weather: loaded.weather.as_ref(),
+        smoke: loaded.smoke(),
     };
     let rgba = render::render_to_rgba(&gpu, &mut renderer, &scene, &frame)?;
     let ms = started.elapsed().as_secs_f64() * 1000.0;
@@ -237,6 +238,7 @@ fn dump_screens(
             cockpit: loaded.cockpit_visible(&view),
             look: loaded.look,
             weather: loaded.weather.as_ref(),
+            smoke: loaded.smoke(),
         };
         let mut renderer = render::Renderer::new(gpu, render::DUMP_FORMAT, w, h);
         let rgba = render::render_to_rgba(gpu, &mut renderer, scene, &frame)?;

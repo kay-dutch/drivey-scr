@@ -792,6 +792,14 @@ pub(super) fn model(level: &Level, seed: u64) -> Result<Models, LevelError> {
             opaque.append(mesh);
         }
     }
+    if crate::west::runs_on(level) {
+        let scenery = crate::west::scenery(roads.road(super::MAIN_ROAD)?, seed);
+        for mut mesh in scenery.meshes {
+            mesh.set_id(ids.next().unwrap_or(0));
+            opaque.append(mesh);
+        }
+        stars.extend(scenery.lanterns);
+    }
     let mut clouds = MeshData::default();
     for mut mesh in mesh_all(&cloud_models) {
         mesh.set_id(ids.next().unwrap_or(0));

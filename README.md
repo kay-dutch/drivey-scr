@@ -67,12 +67,12 @@ Nine levels, all from the original except the last:
 | **The City** | A blue highway between dark towers, under clouds. |
 | **Central Systems Matrix** | A black plain, a magenta horizon, signs. |
 | **A Cliffside Beach** | A teal coast road. |
-| **The Indian Pacific** | Rails across a rust-red plain under a pale sky; the one level in daylight. |
+| **The Indian Pacific** | Rails across a rust-red desert under a pale sky, past buttes and mesas, saguaros, a telegraph line and a small frontier town; the one level in daylight. Now and then a steam train passes the other way. |
 | **Overpass** | Ramps, bridges and guard rails under a green sky. |
 | **The Star Gate** | New here: a wormhole after the film, two ribbons of cloud above and below and a starfield around. |
 
 Eight other cars share the road by default, some of them coming the other
-way; the car holds about 70 mph and never crashes. Pick one level and it
+way (on the railway, steam trains instead, unless Other cars is none); the car holds about 70 mph and never crashes. Pick one level and it
 stays on, or choose **Random** and they change every few minutes with a
 fade.
 

@@ -220,6 +220,19 @@ impl Car {
         self.steer_to = lerp(self.steer_to, steer_to, (step * 10.0).min(1.0));
     }
 
+    /// Put the car on its track at loop fraction `t` of `road`, heading
+    /// along it at its present speed: no weaving, no sliding.
+    fn hold_track(&mut self, road: &Road, t: f64, side: DrivingSide) {
+        let tangent = road.tangent(t) * self.road_dir;
+        let speed = self.velocity.length();
+        self.position =
+            road.point(t) + road.normal(t) * (self.lane_offset * self.road_dir * side.sign());
+        self.velocity = tangent * speed;
+        self.angle = tangent.y.atan2(tangent.x);
+        self.weaving = 0.0;
+        self.sliding = false;
+    }
+
     /// Hold `speed`.  Drivey.js set `accelerate = speed / v` above the
     /// target, which with `acc = 10·accelerate − 0.1·v` settles at
     /// `10·√speed` (91 mph for the usual 16.7 m/s).  This holds the target
@@ -330,6 +343,9 @@ pub struct Sim {
     rng: fastrand::Rng,
     /// Simulated time so far, seconds.
     pub time: f64,
+    /// Metres along the road of a car held to its track (see
+    /// [`Sim::put_on_rails`]), or `None` on a road.
+    rails: Option<f64>,
 }
 
 impl Sim {
@@ -394,7 +410,17 @@ impl Sim {
             last_delta: 0.0,
             rng,
             time: 0.0,
+            rails: None,
         }
+    }
+
+    /// Hold the car to its track from now on, as on a railway: it moves
+    /// exactly along its lane at the speed the autopilot keeps, without
+    /// weaving or sliding wide on a bend.
+    pub fn put_on_rails(&mut self, road: &Road) {
+        let s = self.along() * road.length();
+        self.rails = Some(s);
+        self.car.hold_track(road, self.along(), self.side);
     }
 
     /// Advance by a real frame interval `dt` (seconds).  Like Drivey.js,
@@ -412,6 +438,12 @@ impl Sim {
             &self.approximation,
             &mut self.rng,
         );
+        if let Some(s) = &mut self.rails {
+            let length = road.length();
+            let speed = self.car.velocity.length();
+            *s = (*s + speed * delta * self.car.road_dir).rem_euclid(length);
+            self.car.hold_track(road, *s / length, self.side);
+        }
         let autopilot = Controls::default();
         for other in &mut self.others {
             other.drive(
@@ -529,6 +561,37 @@ mod tests {
             sim.car.velocity.length()
         );
         assert!(sim.car.tilt.abs() < 0.05 && sim.car.pitch.abs() < 0.05);
+    }
+
+    #[test]
+    fn a_car_on_rails_keeps_to_its_track() {
+        let level = crate::level::Level::builtin("TrainTracks")
+            .unwrap()
+            .unwrap();
+        let models = level.model(2).unwrap();
+        let road = models.main_road();
+        let mut sim = Sim::new(road, 0.0, 5.0, 1.0, DrivingSide::Right, 18.8, 0, 2);
+        sim.put_on_rails(road);
+        let samples: Vec<DVec2> = (0..20_000)
+            .map(|i| road.point(f64::from(i) / 20_000.0))
+            .collect();
+        let mut travelled = 0.0;
+        let mut last = sim.car.position;
+        for i in 0..(300 * 30) {
+            sim.step(road, 1.0 / 30.0);
+            travelled += sim.car.position.distance(last);
+            last = sim.car.position;
+            if i % 30 != 0 {
+                continue;
+            }
+            let d = samples
+                .iter()
+                .map(|p| p.distance(sim.car.position))
+                .fold(f64::INFINITY, f64::min);
+            assert!((d - 2.5).abs() < 0.1, "{d} m from the centre line");
+        }
+        // It kept its speed round the loop.
+        assert!(travelled > 300.0 * 18.0, "{travelled} m");
     }
 
     #[test]
