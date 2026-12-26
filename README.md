@@ -103,7 +103,9 @@ screen saver control panel open the same dialog:
   clouds gather, often behind the car first, so they come into view on a
   bend; at night they bring light rain, snow in a cold place's winter, or
   a storm with lightning, and by day they are white and fair. Clear
-  nights have stars, a meteor now and then, and on rare nights a comet.
+  nights have the real stars, as they stand over your time zone's city
+  and turning through the night, a meteor now and then, and on rare
+  nights a comet.
 - **Screens**: one checkbox per monitor, left to right. Untick the ones
   you want to keep using: on Windows the saver leaves them uncovered and
   the mouse works there without ending it; on macOS, where the system
@@ -183,6 +185,8 @@ comes from [NoSignal](https://github.com/kay-dutch/nosignal-scr) (MIT). The
 Star Gate is after the film's wormhole, modelled by eye. The Cartoon look
 finds the sun with city coordinates from the tz database (public domain)
 and Windows' time zone names from the Unicode CLDR (Unicode License v3).
+The night sky's stars come from the [HYG database](https://github.com/astronexus/HYG-Database)
+by David Nash (CC BY-SA 4.0).
 
 GPL-3.0-or-later, like Drivey.js: see [LICENSE](LICENSE).
 

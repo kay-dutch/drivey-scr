@@ -1,12 +1,14 @@
-//! The night sky over the open roads: faint stars, a meteor now and then
+//! The night sky over the open roads: the real stars as they stand over
+//! the time zone's city, turning through the night, a meteor now and then
 //! (about one every five minutes), and on about one night in thirty a
 //! comet that hangs in the sky all night.  Everything is a pure function
-//! of the time and a seed, like the weather's schedule.
+//! of the time and the place, like the weather's schedule.  The world's
+//! north is +y and east +x.
 
 use glam::{DVec2, DVec3};
 
 use crate::mesh::{Star, StarKind};
-use crate::weather::Streak;
+use crate::weather::{Streak, smoothstep};
 
 /// How far from the eye the sky's lights are drawn, metres: beyond every
 /// cloud, so clouds and buildings hide them, and well inside the sky dome.
@@ -25,8 +27,8 @@ const TAIL_LENGTH: f64 = 1700.0;
 /// The tail's width at the head and at its end, metres.
 const TAIL_HEAD: f64 = 25.0;
 const TAIL_END: f64 = 420.0;
-/// How many stars.
-const STARS: usize = 400;
+/// Unix time of the J2000.0 epoch, 2000-01-01 12:00 UTC.
+const J2000_UNIX: f64 = 946_728_000.0;
 /// Meteors are planned in slots of this many seconds...
 const METEOR_SLOT: f64 = 10.0;
 /// ...each holding one with this chance: one every 300 s on average.
@@ -46,24 +48,60 @@ pub struct SkyStar {
     pub bright: f64,
 }
 
-/// The stars of a sky from `seed`: spread evenly over the band of sky the
-/// camera sees, from a few degrees above the horizon (where the scenery
-/// is) to about 27 degrees.
-pub fn stars(seed: u64) -> Vec<SkyStar> {
-    let mut rng = fastrand::Rng::with_seed(seed ^ 0x57A2);
-    (0..STARS)
-        .map(|_| {
-            // Even over the band: z uniform.
-            let z = 0.06 + 0.39 * rng.f64();
-            let around = DVec2::from_angle(rng.f64() * std::f64::consts::TAU);
-            let dir = (around * (1.0 - z * z).sqrt()).extend(z);
-            // Mostly small and dim, a few brighter.
-            let b = rng.f64();
-            SkyStar {
-                dir,
-                size: 10.0 + 30.0 * b * b,
-                bright: 0.35 + 0.65 * b,
+/// The catalogue: right ascension and declination (radians, J2000) and
+/// visual magnitude of every star brighter than 5.0 (`stars.txt`, from
+/// the HYG database).
+fn catalogue() -> &'static [(f64, f64, f64)] {
+    static STARS: std::sync::OnceLock<Vec<(f64, f64, f64)>> = std::sync::OnceLock::new();
+    STARS.get_or_init(|| {
+        include_str!("stars.txt")
+            .lines()
+            .filter(|l| !l.starts_with('#'))
+            .filter_map(|l| {
+                let mut it = l.split(' ').map(str::parse::<f64>);
+                let (ra, dec, mag) = (it.next()?.ok()?, it.next()?.ok()?, it.next()?.ok()?);
+                Some((ra.to_radians(), dec.to_radians(), mag))
+            })
+            .collect()
+    })
+}
+
+/// Where a star at right ascension `ra` and declination `dec` (radians)
+/// stands at `unix` seen from `lat`, `lon` (degrees, north and east
+/// positive): a unit direction, east +x, north +y, up +z.
+pub fn place(ra: f64, dec: f64, unix: f64, lat: f64, lon: f64) -> DVec3 {
+    let d = (unix - J2000_UNIX) / 86_400.0;
+    // Greenwich mean sidereal time, as for the sun.
+    let sidereal = ((18.697_374_558 + 24.065_709_824_419_08 * d) * 15.0).to_radians();
+    let hour_angle = sidereal + lon.to_radians() - ra;
+    let lat = lat.to_radians();
+    DVec3::new(
+        -dec.cos() * hour_angle.sin(),
+        dec.sin() * lat.cos() - dec.cos() * lat.sin() * hour_angle.cos(),
+        dec.sin() * lat.sin() + dec.cos() * lat.cos() * hour_angle.cos(),
+    )
+}
+
+/// The stars above the horizon at `unix` from `lat`, `lon` (degrees): the
+/// brighter the bigger, all dimmed a little close to the horizon, as
+/// through more air.
+pub fn stars(unix: f64, lat: f64, lon: f64) -> Vec<SkyStar> {
+    catalogue()
+        .iter()
+        .filter_map(|&(ra, dec, mag)| {
+            let dir = place(ra, dec, unix, lat, lon);
+            if dir.z <= 0.0 {
+                return None;
             }
+            // Magnitude 0.5 and brighter (Sirius, Vega, Rigel...) is 1,
+            // the faintest (5.0) nearly 0; even those stay easy to see.
+            let b = ((5.2 - mag) / 4.7).clamp(0.0, 1.0);
+            let air = 0.4 + 0.6 * smoothstep(0.0, 0.15, dir.z);
+            Some(SkyStar {
+                dir,
+                size: 12.0 + 28.0 * b,
+                bright: (0.5 + 0.5 * b.sqrt()) * air,
+            })
         })
         .collect()
 }
@@ -371,19 +409,65 @@ mod tests {
         assert!(spread(&|c| c.bend) > 0.6, "bending either way");
     }
 
+    /// Azimuth (degrees from north toward east) and altitude of `dir`.
+    fn az_alt(dir: DVec3) -> (f64, f64) {
+        (
+            dir.x.atan2(dir.y).to_degrees().rem_euclid(360.0),
+            dir.z.asin().to_degrees(),
+        )
+    }
+
+    #[test]
+    fn polaris_stands_due_north_at_the_latitude() {
+        let polaris = (37.95_f64.to_radians(), 89.264_f64.to_radians());
+        for (lat, lon) in [(34.05, -118.25), (52.37, 4.9), (64.1, -21.9)] {
+            for hour in 0..24 {
+                let (az, alt) = az_alt(place(
+                    polaris.0,
+                    polaris.1,
+                    DAY + f64::from(hour) * 3600.0,
+                    lat,
+                    lon,
+                ));
+                assert!((alt - lat).abs() < 0.8, "{lat}: altitude {alt}");
+                // It is 0.7° off the pole, so it swings a little more far north.
+                assert!(az < 2.0 || az > 358.0, "{lat}: azimuth {az}");
+            }
+        }
+    }
+
+    #[test]
+    fn orion_in_the_east_on_a_christmas_eve_evening_in_los_angeles() {
+        // 2026-12-24 21:00 PST.  Local sidereal time is about 6 h at local
+        // midnight near the December solstice, so about 3 h now, and
+        // Betelgeuse (5 h 55 m, +7.4°) is some 3 h east of the meridian.
+        let evening = 1_798_174_800.0;
+        let (az, alt) = az_alt(place(
+            88.79_f64.to_radians(),
+            7.407_f64.to_radians(),
+            evening,
+            34.05,
+            -118.25,
+        ));
+        assert!((95.0..130.0).contains(&az), "azimuth {az}");
+        assert!((32.0..52.0).contains(&alt), "altitude {alt}");
+        // And the catalogue has it, among some 800 stars up.
+        let up = stars(evening, 34.05, -118.25);
+        assert!((650..1000).contains(&up.len()), "{} stars up", up.len());
+    }
+
     #[test]
     fn nothing_when_hidden() {
-        let sky = stars(1);
-        assert_eq!(sky.len(), STARS);
+        let sky = stars(DAY, 34.05, -118.25);
         assert!(
             sky.iter()
-                .all(|s| s.dir.z > 0.05 && (s.dir.length() - 1.0).abs() < 1e-9)
+                .all(|s| s.dir.z > 0.0 && (s.dir.length() - 1.0).abs() < 1e-9)
         );
         let (mut st, mut sk) = (Vec::new(), Vec::new());
         draw(&sky, DVec3::ZERO, DAY, 0.0, 0.0, None, &mut st, &mut sk);
         assert!(st.is_empty() && sk.is_empty());
         draw(&sky, DVec3::ZERO, DAY, 0.0, 1.0, None, &mut st, &mut sk);
-        assert!(st.len() >= STARS);
+        assert!(st.len() >= sky.len());
         let d = DVec3::from(st[0].pos.map(f64::from)).length();
         assert!((d - DISTANCE).abs() < 1.0);
     }

@@ -19,7 +19,9 @@ struct Uniforms {
     light_tint: vec4<f32>,
     background: vec4<f32>,
     // x = how far road paint goes toward its own colour (0 = the duotone
-    // like everything else).
+    // like everything else), y = how far the holiday lights go toward
+    // theirs, z = how much they show, w = how bright road paint is (1 by
+    // day, darker at night).
     paint: vec4<f32>,
 };
 
@@ -49,8 +51,9 @@ struct VertexOut {
     @location(5) paint: f32,
 };
 
-// Road paint by day: off-white and the centre line's yellow, mixed with
-// the scene's own colour (render.rs PAINT_MIX) so they sit in the picture.
+// Road paint: off-white and the centre line's yellow, mixed with the
+// scene's own colour (render.rs PAINT_MIX) so they sit in the picture,
+// and darker at night (paint.w).
 const PAINT_WHITE: vec3<f32> = vec3<f32>(0.82, 0.82, 0.78);
 const PAINT_YELLOW: vec3<f32> = vec3<f32>(0.92, 0.68, 0.12);
 
@@ -302,7 +305,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         // The paint's own colour, fading toward the dark tint with
         // distance as the duotone shade does.
         let near = clamp(in.shade / abs(in.paint), 0.0, 1.0);
-        let paint = select(PAINT_WHITE, PAINT_YELLOW, in.paint < 0.0);
+        let paint = select(PAINT_WHITE, PAINT_YELLOW, in.paint < 0.0) * u.paint.w;
         color = mix(color, mix(u.dark_tint.rgb, paint, near), u.paint.x);
     }
     return vec4<f32>(mix(color, u.background.rgb, u.params.z), in.alpha);

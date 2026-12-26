@@ -227,7 +227,7 @@ struct Uniforms {
     background: [f32; 4],
     /// x = how far road paint goes toward its own colour, y = how far the
     /// holiday lights go toward their own warm white (from the palette's
-    /// light end), z = how much they show.
+    /// light end), z = how much they show, w = how bright road paint is.
     paint: [f32; 4],
 }
 
@@ -1117,7 +1117,7 @@ impl Renderer {
                     0.0
                 },
                 lights_shown(scene),
-                0.0,
+                paint_light(),
             ],
         }
     }
@@ -1559,22 +1559,31 @@ fn palette(scene: &Scene, frame: &Frame<'_>) -> (Tints, [f32; 3]) {
     }
 }
 
-/// How far road paint goes toward its own colour by day: most of the way,
-/// so it still carries a little of the scene's hue rather than standing
-/// apart from the sky.
+/// How far road paint goes toward its own colour: most of the way, so it
+/// still carries a little of the scene's hue rather than standing apart
+/// from the sky.
 const PAINT_MIX: f32 = 0.7;
 
+/// How bright road paint is at night, against its daytime colour.
+const PAINT_NIGHT: f32 = 0.45;
+
 /// How far road paint goes toward its own colour (off-white, the centre
-/// line yellow; see the shader), at most [`PAINT_MIX`]: in the Cartoon
-/// look under an open sky, all the way by day, easing back to the
-/// duotone through sunset, none at night.
+/// line yellow; see the shader): [`PAINT_MIX`] in the Cartoon look under
+/// an open sky, day and night (darker at night, see [`paint_light`]),
+/// none otherwise.
 fn paint_amount(scene: &Scene, frame: &Frame<'_>) -> f32 {
     if frame.look != Look::Cartoon || !scene.open_sky {
         return 0.0;
     }
+    PAINT_MIX
+}
+
+/// How bright road paint is: 1 by day, easing down through sunset to
+/// [`PAINT_NIGHT`].
+fn paint_light() -> f32 {
     let e = crate::clock::sun_now().elevation as f32;
     let t = ((e + 4.0) / 8.0).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t) * PAINT_MIX
+    PAINT_NIGHT + (1.0 - PAINT_NIGHT) * t * t * (3.0 - 2.0 * t)
 }
 
 /// How much the holiday lights show, 0..1: in the festive days (15

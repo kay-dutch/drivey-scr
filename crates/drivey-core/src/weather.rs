@@ -188,16 +188,21 @@ pub fn run_at(unix: f64, cold: bool) -> Option<Run> {
 }
 
 /// Whether the days around Christmas and New Year, 15 December to
-/// 7 January, when it may snow anywhere.
+/// 7 January, when it may snow a little further from the poles.
 pub fn festive(month: u32, day: u32) -> bool {
     (month == 12 && day >= 15) || (month == 1 && day <= 7)
 }
 
 /// Whether weather on (`month`, `day`) at latitude `lat` (degrees) falls
-/// as snow: in the festive days anywhere, otherwise in a cold place's
-/// winter, judged by latitude and season (no forecast is ever fetched).
+/// as snow: in a cold place's winter, judged by latitude and season (no
+/// forecast is ever fetched), and in the festive days from 35° north on
+/// (in the south they fall in summer).  Never nearer the equator than
+/// 35°, north or south: it does not snow in Los Angeles or Sydney.
 pub fn snows(lat: f64, month: u32, day: u32) -> bool {
-    if festive(month, day) {
+    if lat.abs() < 35.0 {
+        return false;
+    }
+    if lat > 0.0 && festive(month, day) {
         return true;
     }
     // The southern hemisphere's seasons, six months on.
@@ -537,8 +542,9 @@ pub struct Weather {
     drift: DVec3,
     /// Each drop's or flake's place in the box (0..1 each way) and phase.
     seeds: Vec<[f64; 4]>,
-    /// The night sky's stars.
+    /// The stars above the horizon, as placed at `sky_time`.
     sky: Vec<crate::night_sky::SkyStar>,
+    sky_time: f64,
     /// The heading a forced comet was placed by, on the first frame: it
     /// then stays put among the stars, as a real one does.
     comet_heading: Option<f64>,
@@ -586,7 +592,8 @@ impl Weather {
             seeds: (0..MOST_DROPS)
                 .map(|_| [rng.f64(), rng.f64(), rng.f64(), rng.f64() * 100.0])
                 .collect(),
-            sky: crate::night_sky::stars(seed),
+            sky: crate::night_sky::stars(unix, place.0, place.1),
+            sky_time: unix,
             comet_heading: None,
             stars: Vec::new(),
             discs: Vec::new(),
@@ -681,6 +688,12 @@ impl Weather {
         self.fall(falling, eye, heading, velocity);
         // Stars, meteors and a comet in a clear night sky.
         let clear = 1.0 - smoothstep(0.05, 0.4, near);
+        // The real stars turn a quarter of a degree a minute: placing
+        // them again every few seconds is plenty.
+        if night > 0.0 && (t - self.sky_time).abs() > 5.0 {
+            self.sky = crate::night_sky::stars(t, self.place.0, self.place.1);
+            self.sky_time = t;
+        }
         let show = match self.forced {
             Some(Forced::Meteor) => Some((crate::night_sky::Show::Meteor, heading)),
             Some(Forced::Comet) => Some((
@@ -778,7 +791,7 @@ impl Weather {
     }
 }
 
-fn smoothstep(e0: f64, e1: f64, x: f64) -> f64 {
+pub(crate) fn smoothstep(e0: f64, e1: f64, x: f64) -> f64 {
     let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }
@@ -895,9 +908,12 @@ mod tests {
         // Not in summer, except near the poles.
         assert!(!snows(52.4, 7, 10));
         assert!(snows(78.2, 7, 10));
-        // Anywhere from 15 December to 7 January.
-        assert!(snows(34.1, 12, 15) && snows(0.0, 1, 7) && snows(-33.9, 12, 25));
-        assert!(!snows(34.1, 12, 14) && !snows(34.1, 1, 8));
+        // From 35° north on from 15 December to 7 January (Tokyo), not in
+        // the south's summer (Hobart), and never in Los Angeles, Sydney or
+        // on the equator.
+        assert!(snows(35.7, 12, 15) && !snows(-42.9, 12, 25) && !snows(-42.9, 1, 7));
+        assert!(!snows(35.7, 12, 14) && !snows(35.7, 1, 8));
+        assert!(!snows(34.1, 12, 25) && !snows(0.0, 1, 1) && !snows(-33.9, 12, 25));
     }
 
     #[test]
