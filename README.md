@@ -122,7 +122,7 @@ not show: `fps`, 30 by default, 0 for the display's rate.
 ## Questions
 
 **How much does it cost to run?** Little. It draws 30 frames a second from
-a timer at idle priority, about a tenth of one core on an Apple M1 for one
+a timer at idle priority, about a tenth of one CPU core for one
 screen, and the GPU does the rest. The Star Gate is the heaviest level by
 far; the others are a few hundred thousand triangles.
 

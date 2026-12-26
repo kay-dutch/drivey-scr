@@ -46,7 +46,7 @@ pub fn position(unix: f64, lat: f64, lon: f64) -> SunPos {
 }
 
 /// Latitude and longitude of a time zone's city, by its tz database name
-/// (`America/Los_Angeles`), including old names systems still report.
+/// (`Europe/London`), including old names systems still report.
 pub fn zone_place(zone: &str) -> Option<(f64, f64)> {
     let zone = zone.trim();
     if zone.is_empty() {
@@ -64,7 +64,7 @@ pub fn zone_place(zone: &str) -> Option<(f64, f64)> {
         })
 }
 
-/// Latitude and longitude for a Windows time zone name (`Pacific Standard
+/// Latitude and longitude for a Windows time zone name (`GMT Standard
 /// Time`), through the tz name of its main city.
 pub fn windows_zone_place(name: &str) -> Option<(f64, f64)> {
     let name = name.trim();
@@ -142,28 +142,27 @@ mod tests {
             let (y, m, d) = civil_from_days(days);
             assert_eq!(days_from_civil(y, m, d), days);
         }
-        assert_eq!(
-            civil_from_days(days_from_civil(2026, 12, 25)),
-            (2026, 12, 25)
-        );
+        assert_eq!(civil_from_days(days_from_civil(2026, 3, 1)), (2026, 3, 1));
         assert_eq!(days_from_civil(1970, 1, 1), 0);
         assert_eq!(days_from_civil(2000, 1, 1), 10_957);
-        assert_eq!(days_from_civil(2026, 12, 25), 20_812);
+        assert_eq!(days_from_civil(2026, 3, 1), 20_513);
         assert_eq!(days_from_civil(1969, 12, 31), -1);
     }
 
     #[test]
     fn sunrise_and_sunset_match_the_almanac() {
-        let la = zone_place("America/Los_Angeles").unwrap();
-        // Los Angeles, 2026-12-25: sunrise 06:55 PST, sunset 16:51 PST.
-        assert!((crossing(2026, 12, 25, la, true, 0.0) - (14.0 + 55.0 / 60.0)).abs() < 4.0 / 60.0);
-        assert!(
-            (crossing(2026, 12, 25, la, false, 12.0) - (24.0 + 51.0 / 60.0)).abs() < 4.0 / 60.0
-        );
-        // Amsterdam, 2026-06-21: sunrise 05:18 CEST, sunset 22:06 CEST.
-        let ams = zone_place("Europe/Amsterdam").unwrap();
-        assert!((crossing(2026, 6, 21, ams, true, 0.0) - (3.0 + 18.0 / 60.0)).abs() < 4.0 / 60.0);
-        assert!((crossing(2026, 6, 21, ams, false, 12.0) - (20.0 + 6.0 / 60.0)).abs() < 4.0 / 60.0);
+        let london = zone_place("Europe/London").unwrap();
+        // London at the solstices, in UTC: 03:43 to 20:21 in June, 08:04
+        // to 15:53 in December.
+        let near = |got: f64, h: f64, m: f64| (got - (h + m / 60.0)).abs() < 4.0 / 60.0;
+        assert!(near(crossing(2026, 6, 21, london, true, 0.0), 3.0, 43.0));
+        assert!(near(crossing(2026, 6, 21, london, false, 12.0), 20.0, 21.0));
+        assert!(near(crossing(2026, 12, 21, london, true, 0.0), 8.0, 4.0));
+        assert!(near(
+            crossing(2026, 12, 21, london, false, 12.0),
+            15.0,
+            53.0
+        ));
     }
 
     #[test]
@@ -176,32 +175,31 @@ mod tests {
         // At 40 N the noon sun stands 90 - 40 +- 23.44 degrees.
         assert!((max(6, 21, (40.0, 0.0)) - 73.44).abs() < 0.2);
         assert!((max(12, 21, (40.0, 0.0)) - 26.56).abs() < 0.2);
-        // Sydney's summer is in December.
-        let syd = zone_place("Australia/Sydney").unwrap();
-        assert!(max(12, 21, syd) > 75.0 && max(6, 21, syd) < 33.0);
+        // The south's summer is in December.
+        let south = zone_place("America/Argentina/Buenos_Aires").unwrap();
+        assert!(max(12, 21, south) > 75.0 && max(6, 21, south) < 33.0);
         // Polar night at Longyearbyen.
         assert!(max(12, 21, zone_place("Arctic/Longyearbyen").unwrap()) < -10.0);
     }
 
     #[test]
     fn hour_angle_is_negative_in_the_morning() {
-        let la = zone_place("America/Los_Angeles").unwrap();
-        // 09:00 and 15:00 PST.
-        assert!(position(unix(2026, 12, 25, 17.0), la.0, la.1).hour_angle < 0.0);
-        assert!(position(unix(2026, 12, 25, 23.0), la.0, la.1).hour_angle > 0.0);
+        // 09:00 and 15:00 on the Greenwich meridian.
+        assert!(position(unix(2026, 3, 1, 9.0), 51.5, 0.0).hour_angle < 0.0);
+        assert!(position(unix(2026, 3, 1, 15.0), 51.5, 0.0).hour_angle > 0.0);
     }
 
     #[test]
     fn zones_and_fallback() {
         assert_eq!(zone_place("Europe/Kiev"), zone_place("Europe/Kyiv"));
-        assert_eq!(zone_place("US/Pacific"), zone_place("America/Los_Angeles"));
+        assert_eq!(zone_place("US/Eastern"), zone_place("America/New_York"));
         assert!(zone_place("Nowhere/Atlantis").is_none());
         assert!(zone_place("").is_none());
-        assert_eq!(offset_place(-8.0), (0.0, -120.0));
+        assert_eq!(offset_place(-5.0), (0.0, -75.0));
         assert_eq!(offset_place(13.0), (0.0, -165.0));
         assert_eq!(
-            windows_zone_place("Pacific Standard Time"),
-            zone_place("America/Los_Angeles")
+            windows_zone_place("Eastern Standard Time"),
+            zone_place("America/New_York")
         );
         assert_eq!(
             windows_zone_place("W. Europe Standard Time"),

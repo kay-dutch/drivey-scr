@@ -1,6 +1,6 @@
 //! The starship cockpit shown instead of the car dashboard on levels that
-//! ask for it (`cockpit="true"`, the Star Gate), after the owner's
-//! sketch: a dark silhouette in the level's palette.
+//! ask for it (`cockpit="true"`, the Star Gate): a dark silhouette in the
+//! level's palette.
 //!
 //! The dashboard is a smooth arch across the whole view that meets the
 //! console at the top of its panel and curves down toward the screen's

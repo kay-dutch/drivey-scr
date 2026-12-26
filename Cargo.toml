@@ -3,14 +3,14 @@ resolver = "3"
 members = ["crates/drivey-core", "crates/drivey-gpu", "crates/drivey-scr", "crates/drivey-saver"]
 
 [workspace.package]
-version = "0.3.9"
+version = "0.3.10"
 edition = "2024"
 license = "GPL-3.0-or-later"
 repository = "https://github.com/kay-dutch/drivey-scr"
 
 [workspace.dependencies]
-# Versions checked on 2026-12-01; each crate manifest pulls in only what
-# it uses (cargo warns about declared-but-unused crates).
+# Each crate manifest pulls in only what it uses (cargo warns about
+# declared-but-unused crates).
 glam = "0.34"
 lyon = "1.0"
 fastrand = "2"

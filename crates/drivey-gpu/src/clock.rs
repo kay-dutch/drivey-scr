@@ -4,7 +4,7 @@
 //! The place is the city of the computer's time zone (its name looked up
 //! in a built-in table), or a plain equator day when the zone is unknown;
 //! location services are never asked.  For renders,
-//! `DRIVEY_ZONE` (a tz name), `DRIVEY_DATE` (`2026-12-25`), `DRIVEY_HOUR`
+//! `DRIVEY_ZONE` (a tz name), `DRIVEY_DATE` (`2026-03-01`), `DRIVEY_HOUR`
 //! (local hour, e.g. `21.5`) and `DRIVEY_UTC_OFFSET` (hours) fix the
 //! place and the moment.
 
@@ -131,7 +131,7 @@ fn env(name: &str) -> Option<String> {
         .filter(|v| !v.is_empty())
 }
 
-/// The system's tz name, such as `America/Los_Angeles`.
+/// The system's tz name, such as `Europe/London`.
 #[cfg(target_os = "macos")]
 fn system_zone() -> Option<String> {
     Some(
@@ -196,7 +196,7 @@ fn system_zone() -> Option<String> {
     None
 }
 
-/// Windows' own name for the time zone (`Pacific Standard Time`), for
+/// Windows' own name for the time zone (`GMT Standard Time`), for
 /// systems without ICU.
 #[cfg(windows)]
 fn windows_zone_name() -> Option<String> {

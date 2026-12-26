@@ -10,7 +10,8 @@ struct Uniforms {
     model_view: mat4x4<f32>,
     projection: mat4x4<f32>,
     gl_projection: mat4x4<f32>,
-    // xy = resolution in pixels
+    // xy = resolution in pixels, z = how lit the obstruction lights are
+    // (0 by day: the colour of their structure)
     resolution: vec4<f32>,
     // x = scramble, y = dither magnitude, z = fade to the background
     params: vec4<f32>,
@@ -30,7 +31,8 @@ struct Uniforms {
 struct VertexIn {
     @location(0) position: vec3<f32>,
     // shade, alpha, (bulge + 1) / 2, cockpit light number / 255 (0 = none,
-    // 255 = white road paint, 254 = yellow): bytes read as 0..1.
+    // 255 = white road paint, 254 = yellow, 253 = the sky): bytes read as
+    // 0..1.
     @location(1) packed: vec4<f32>,
     // The fade as 16-bit float bits, the piece's id (the blueprint look).
     @location(2) extra: vec2<u32>,
@@ -49,6 +51,11 @@ struct VertexOut {
     // Road paint: its shade before the distance fade, negative for the
     // yellow; 0 for anything else.
     @location(5) paint: f32,
+    // A light (shade 1 before the distance fade): 1 for street lamps and
+    // the cars' headlights, 2 for the obstruction lights high on tall
+    // structures (the smokestacks), else 0.  Not the sky (blink 253), whose
+    // shade can pass 1 too.
+    @location(6) lamp: f32,
 };
 
 // Road paint: off-white and the centre line's yellow, mixed with the
@@ -56,6 +63,14 @@ struct VertexOut {
 // and darker at night (paint.w).
 const PAINT_WHITE: vec3<f32> = vec3<f32>(0.82, 0.82, 0.78);
 const PAINT_YELLOW: vec3<f32> = vec3<f32>(0.92, 0.68, 0.12);
+
+// Lights in the Cartoon look: white, as in Drivey, and aviation red on
+// anything taller than OBSTRUCTION_HEIGHT metres.
+const LAMP_WHITE: vec3<f32> = vec3<f32>(1.0, 1.0, 1.0);
+const OBSTRUCTION_RED: vec3<f32> = vec3<f32>(1.0, 0.1, 0.06);
+const OBSTRUCTION_HEIGHT: f32 = 30.0;
+// Their shade when off by day: the dark of the structure they sit on.
+const OBSTRUCTION_OFF_SHADE: f32 = 0.05;
 
 // The cockpit light's glow: a warm amber, kept low.
 const FLASH_COLOR: vec3<f32> = vec3<f32>(1.0, 0.8, 0.25);
@@ -75,7 +90,7 @@ fn vs_main(v: VertexIn) -> VertexOut {
         out.paint = max(shade, 1e-3);
     } else if light == 254.0 {
         out.paint = -max(shade, 1e-3);
-    } else if light > 0.0 {
+    } else if light > 0.0 && light < 253.0 {
         // The cockpit's triangle lights (see drivey_core::cockpit), a slow
         // kaleidoscope: each runs its own 40 s cycle from its own offset:
         // fades in over 4 s, stays lit 16 to 30 s (a new pick each cycle),
@@ -91,6 +106,9 @@ fn vs_main(v: VertexIn) -> VertexOut {
     }
     let fade = unpack2x16float(v.extra.x).x;
     out.shade = clamp(shade - fade * screen_z / u.resolution.y, 0.0, 1.0);
+    if light == 0.0 && shade >= 0.99 {
+        out.lamp = select(1.0, 2.0, v.position.z > OBSTRUCTION_HEIGHT);
+    }
     out.alpha = v.packed.y;
     out.id = v.extra.y;
     out.view = view_pos.xyz;
@@ -298,7 +316,17 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     if shade < 0.5 {
         color = mix(u.dark_tint.rgb, u.full_tint.rgb, shade * 2.0);
     } else {
-        color = mix(u.full_tint.rgb, u.light_tint.rgb, shade * 2.0 - 1.0);
+        // Lights keep their own colour where the Cartoon look (paint.y)
+        // colours the palette's light end.
+        var light = u.light_tint.rgb;
+        if in.lamp > 0.5 && u.paint.y > 0.5 {
+            light = select(LAMP_WHITE, OBSTRUCTION_RED, in.lamp > 1.5);
+        }
+        color = mix(u.full_tint.rgb, light, shade * 2.0 - 1.0);
+        if in.lamp > 1.5 && u.paint.y > 0.5 {
+            let off = mix(u.dark_tint.rgb, u.full_tint.rgb, OBSTRUCTION_OFF_SHADE * 2.0);
+            color = mix(off, color, u.resolution.z);
+        }
     }
     color = mix(color, FLASH_COLOR, in.flash);
     if in.paint != 0.0 {

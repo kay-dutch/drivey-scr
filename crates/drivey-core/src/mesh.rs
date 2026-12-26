@@ -30,7 +30,8 @@ pub struct Vertex {
     pub bulge: f32,
     /// 0 for a steady shade; otherwise the number (in 255ths, from 1) of
     /// a cockpit light the shader lights up now and then (see
-    /// [`crate::cockpit`]).
+    /// [`crate::cockpit`]); the top values mark the sky ([`SKY_BLINK`])
+    /// and road paint ([`Paint::blink`]).
     pub blink: f32,
     /// Which modelled piece this is (0 = none): the blueprint look outlines
     /// each piece where it meets another or the background.
@@ -396,6 +397,11 @@ pub fn extrude_strips(strips: &[Strip], height: f64, shading: Shading) -> MeshDa
     MeshData { vertices }
 }
 
+/// The [`Vertex::blink`] value that marks the sky dome, whose shade can
+/// pass the light end without being a light (the shader keeps lights
+/// white).
+pub const SKY_BLINK: f32 = 253.0 / 255.0;
+
 /// Radius of the sky dome (three.js: unit cylinder scaled by 100 000).
 pub const SKY_RADIUS: f64 = 100_000.0;
 
@@ -416,7 +422,7 @@ pub fn sky_dome(sky_low: f64, sky_high: f64) -> MeshData {
             alpha: 1.0,
             fade: 0.0,
             bulge: 0.0,
-            blink: 0.0,
+            blink: SKY_BLINK,
             id: 0,
         };
         (at(-HALF_LENGTH), at(HALF_LENGTH))

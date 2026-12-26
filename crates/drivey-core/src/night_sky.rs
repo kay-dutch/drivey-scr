@@ -343,8 +343,8 @@ fn unit(h: u64, k: u64) -> f64 {
 mod tests {
     use super::*;
 
-    /// Christmas Day 2026, 00:00 UTC.
-    const DAY: f64 = 1_798_156_800.0;
+    /// 1 March 2026, 00:00 UTC.
+    const DAY: f64 = 1_772_323_200.0;
 
     #[test]
     fn about_one_meteor_every_five_minutes() {
@@ -420,7 +420,7 @@ mod tests {
     #[test]
     fn polaris_stands_due_north_at_the_latitude() {
         let polaris = (37.95_f64.to_radians(), 89.264_f64.to_radians());
-        for (lat, lon) in [(34.05, -118.25), (52.37, 4.9), (64.1, -21.9)] {
+        for (lat, lon) in [(30.0, -90.0), (50.0, 20.0), (64.0, -20.0)] {
             for hour in 0..24 {
                 let (az, alt) = az_alt(place(
                     polaris.0,
@@ -437,28 +437,28 @@ mod tests {
     }
 
     #[test]
-    fn orion_in_the_east_on_a_christmas_eve_evening_in_los_angeles() {
-        // 2026-12-24 21:00 PST.  Local sidereal time is about 6 h at local
-        // midnight near the December solstice, so about 3 h now, and
-        // Betelgeuse (5 h 55 m, +7.4°) is some 3 h east of the meridian.
-        let evening = 1_798_174_800.0;
+    fn betelgeuse_culminates_due_south() {
+        // 2026-01-20 21:54 UTC: Greenwich sidereal time equals Betelgeuse's
+        // right ascension (5 h 55 m), so on the Greenwich meridian at 40° N
+        // it stands due south, 90 - 40 + 7.4 degrees up.
+        let evening = 1_768_946_040.0;
         let (az, alt) = az_alt(place(
             88.79_f64.to_radians(),
             7.407_f64.to_radians(),
             evening,
-            34.05,
-            -118.25,
+            40.0,
+            0.0,
         ));
-        assert!((95.0..130.0).contains(&az), "azimuth {az}");
-        assert!((32.0..52.0).contains(&alt), "altitude {alt}");
-        // And the catalogue has it, among some 800 stars up.
-        let up = stars(evening, 34.05, -118.25);
+        assert!((az - 180.0).abs() < 0.5, "azimuth {az}");
+        assert!((alt - 57.4).abs() < 0.5, "altitude {alt}");
+        // About half of the catalogue is above the horizon.
+        let up = stars(evening, 40.0, 0.0);
         assert!((650..1000).contains(&up.len()), "{} stars up", up.len());
     }
 
     #[test]
     fn nothing_when_hidden() {
-        let sky = stars(DAY, 34.05, -118.25);
+        let sky = stars(DAY, 40.0, 0.0);
         assert!(
             sky.iter()
                 .all(|s| s.dir.z > 0.0 && (s.dir.length() - 1.0).abs() < 1e-9)

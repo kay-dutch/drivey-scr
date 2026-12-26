@@ -217,7 +217,7 @@ struct Uniforms {
     model_view: [[f32; 4]; 4],
     projection: [[f32; 4]; 4],
     gl_projection: [[f32; 4]; 4],
-    /// xy = resolution in pixels.
+    /// xy = resolution in pixels, z = how lit the obstruction lights are.
     resolution: [f32; 4],
     /// x = scramble, y = dither magnitude, z = fade to the background.
     params: [f32; 4],
@@ -227,7 +227,8 @@ struct Uniforms {
     background: [f32; 4],
     /// x = how far road paint goes toward its own colour, y = how far the
     /// holiday lights go toward their own warm white (from the palette's
-    /// light end), z = how much they show, w = how bright road paint is.
+    /// light end) and whether the scene's lights stay white, z = how much
+    /// the holiday lights show, w = how bright road paint is.
     paint: [f32; 4],
 }
 
@@ -1098,7 +1099,7 @@ impl Renderer {
             gl_projection: camera::gl_projection(fov_y, aspect)
                 .as_mat4()
                 .to_cols_array_2d(),
-            resolution: [self.width as f32, self.height as f32, 0.0, 0.0],
+            resolution: [self.width as f32, self.height as f32, after_sunset(), 0.0],
             params: [
                 0.0,
                 DITHER_MAGNITUDE,
@@ -1472,7 +1473,7 @@ fn id_pass<'e>(
 }
 
 /// Seconds for one full turn of the hue in the technicolor look (Drivey.js
-/// took 1000 frames, about 17 s at 60 Hz; the owner chose three minutes).
+/// took 1000 frames, about 17 s at 60 Hz; this is slower).
 const TECHNICOLOR_PERIOD: f32 = 180.0;
 
 /// `color` with its hue turned by `turns` of a full circle: a rotation about
@@ -1593,6 +1594,12 @@ fn lights_shown(scene: &Scene) -> f32 {
     if scene.lights.is_none() || !crate::clock::festive_now() {
         return 0.0;
     }
+    after_sunset()
+}
+
+/// 0 while the sun is up, coming on at sunset to 1 at 5° below: when the
+/// holiday and obstruction lights shine.
+fn after_sunset() -> f32 {
     let e = crate::clock::sun_now().elevation as f32;
     let t = (-e / 5.0).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
@@ -1885,11 +1892,11 @@ mod rank_tests {
     fn day_light_never_jumps() {
         use drivey_core::sun::{days_from_civil, position, zone_place};
         let places = [
-            ("America/Los_Angeles", 2026, 12, 25),
+            ("America/Denver", 2026, 12, 21),
             ("Arctic/Longyearbyen", 2026, 6, 21), // the sun never sets
             ("Arctic/Longyearbyen", 2026, 12, 21), // it never rises
-            ("Europe/Amsterdam", 2026, 3, 20),
-            ("Australia/Sydney", 2026, 12, 21),
+            ("Europe/Berlin", 2026, 3, 20),
+            ("America/Santiago", 2026, 12, 21),
             ("Africa/Nairobi", 2026, 9, 23),
         ];
         for (zone, y, m, d) in places {
@@ -1909,21 +1916,22 @@ mod rank_tests {
     }
 
     #[test]
-    fn day_light_in_los_angeles_on_christmas() {
+    fn day_light_through_a_winter_day() {
         use drivey_core::sun::{days_from_civil, position, zone_place};
-        let (lat, lon) = zone_place("America/Los_Angeles").unwrap();
-        // Local PST hour to the full tint.
+        let (lat, lon) = zone_place("Europe/London").unwrap();
+        // UTC hour on the December solstice (sunrise 08:04, sunset 15:53)
+        // to the full tint.
         let tint = |hour: f64| {
-            let t = days_from_civil(2026, 12, 25) as f64 * 86_400.0 + (hour + 8.0) * 3600.0;
+            let t = days_from_civil(2026, 12, 21) as f64 * 86_400.0 + hour * 3600.0;
             day_light(position(t, lat, lon)).0
         };
-        // 06:00: still night-dark; 06:43: dawn, before the sunrise rose.
-        assert!(tint(6.0)[0] < 0.25);
-        let dawn = tint(6.0 + 43.0 / 60.0);
+        // 06:45: still night-dark; 07:45: dawn, before the sunrise rose.
+        assert!(tint(6.75)[0] < 0.25);
+        let dawn = tint(7.75);
         assert!(dawn[0] > 0.3 && dawn[0] < 0.95);
-        // 10:00: daylight; 17:00, after the 16:51 sunset: deep red, not orange.
-        assert!(tint(10.0)[2] > 0.5);
-        let dusk = tint(17.0);
+        // 11:00: daylight; 16:05, after sunset: deep red, not orange.
+        assert!(tint(11.0)[2] > 0.5);
+        let dusk = tint(16.0 + 5.0 / 60.0);
         assert!(dusk[0] > dusk[1] * 3.0);
     }
 

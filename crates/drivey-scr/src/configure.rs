@@ -268,9 +268,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 (id, _) if i32::from(id) == IDOK => {
                     // Save always saves, whatever the screen boxes say:
                     // they tick freely, and none ticked is saved as the
-                    // first on (`Settings::normalized`).  The owner's rule
-                    // for all his savers (2026-12-11); refusing with a
-                    // message still left users stuck.
+                    // first on (`Settings::normalized`); refusing with a
+                    // message would leave users stuck.
                     if let Some(d) = state {
                         let settings = d.read();
                         match settings.save() {
@@ -632,8 +631,8 @@ pub fn run(parent: Option<isize>) -> Result<bool> {
     // to a row.
     // Each row laid out end to end by the boxes' real widths: at a fixed
     // 62-pixel pitch the 90-wide "(main)" box covered the next one, and
-    // Windows gave that one's clicks to the first (found in Matrix Dreams,
-    // 2026-12-12).  Four fit in the 254-pixel control column.
+    // Windows gave that one's clicks to the first.  Four fit in the
+    // 254-pixel control column.
     let mut next_x = control_x;
     let screens: Vec<HWND> = all
         .iter()

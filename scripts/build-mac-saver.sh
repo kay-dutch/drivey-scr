@@ -70,7 +70,7 @@ if [ "$mode" = install ]; then
   # install from before the thumbnail kept the blue spiral.  Drop our tile so
   # the next look at the list makes a new one.  The extension is left
   # running: stopping it under an open System Settings left an empty dark
-  # tile that WallpaperAgent kept (2026-12-04).
+  # tile that WallpaperAgent kept.
   cache="$(getconf DARWIN_USER_CACHE_DIR)com.apple.wallpaper.extension.legacy/com.apple.wallpaper.legacy.thumbnails"
   key="$(printf '%s' "$DEST/Drivey.saver-Drivey" | shasum -a 256 | cut -d' ' -f1)"
   if [ -n "$key" ] && [ -f "$cache/$key.png" ]; then

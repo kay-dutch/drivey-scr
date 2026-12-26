@@ -98,8 +98,8 @@ impl CloudLook {
     /// For `level`: its own clouds' shade when they are dark (the City's),
     /// otherwise a bit under half its sky's shade 12° above the horizon,
     /// where the clouds mostly show, and at most 0.4 (0.25 on the
-    /// Industrial Zone, the owner's pick; none under a black sky, where only
-    /// lightning shows them).
+    /// Industrial Zone; none under a black sky, where only lightning shows
+    /// them).
     ///
     /// By day: its own clouds' shade when they are light (the Train
     /// Tracks'), otherwise near the light end of the palette, or a little
@@ -197,7 +197,7 @@ pub fn festive(month: u32, day: u32) -> bool {
 /// as snow: in a cold place's winter, judged by latitude and season (no
 /// forecast is ever fetched), and in the festive days from 35° north on
 /// (in the south they fall in summer).  Never nearer the equator than
-/// 35°, north or south: it does not snow in Los Angeles or Sydney.
+/// 35°, north or south.
 pub fn snows(lat: f64, month: u32, day: u32) -> bool {
     if lat.abs() < 35.0 {
         return false;
@@ -813,8 +813,8 @@ fn unit(h: u64, k: u64) -> f64 {
 mod tests {
     use super::*;
 
-    /// Christmas Day 2026, 00:00 UTC.
-    const DAY: f64 = 1_798_156_800.0;
+    /// 1 March 2026, 00:00 UTC.
+    const DAY: f64 = 1_772_323_200.0;
 
     /// Rain clouds as on an open level.
     const LOOK: CloudLook = CloudLook {
@@ -900,20 +900,19 @@ mod tests {
 
     #[test]
     fn snow_by_latitude_season_and_the_festive_days() {
-        // Amsterdam and Hobart in their winters; not Los Angeles or Sydney.
-        assert!(snows(52.4, 1, 20));
-        assert!(snows(-42.9, 7, 10));
-        assert!(!snows(34.1, 1, 20));
-        assert!(!snows(-33.9, 7, 10));
+        // At 50° in either hemisphere's winter; not at 30°.
+        assert!(snows(50.0, 1, 20));
+        assert!(snows(-50.0, 7, 10));
+        assert!(!snows(30.0, 1, 20));
+        assert!(!snows(-30.0, 7, 10));
         // Not in summer, except near the poles.
-        assert!(!snows(52.4, 7, 10));
-        assert!(snows(78.2, 7, 10));
-        // From 35° north on from 15 December to 7 January (Tokyo), not in
-        // the south's summer (Hobart), and never in Los Angeles, Sydney or
-        // on the equator.
-        assert!(snows(35.7, 12, 15) && !snows(-42.9, 12, 25) && !snows(-42.9, 1, 7));
-        assert!(!snows(35.7, 12, 14) && !snows(35.7, 1, 8));
-        assert!(!snows(34.1, 12, 25) && !snows(0.0, 1, 1) && !snows(-33.9, 12, 25));
+        assert!(!snows(50.0, 7, 10));
+        assert!(snows(78.0, 7, 10));
+        // From 35° north on from 15 December to 7 January, not in the
+        // south's summer, and never under 35° or on the equator.
+        assert!(snows(36.0, 12, 15) && !snows(-50.0, 12, 25) && !snows(-50.0, 1, 7));
+        assert!(!snows(36.0, 12, 14) && !snows(36.0, 1, 8));
+        assert!(!snows(34.0, 12, 25) && !snows(0.0, 1, 1) && !snows(-34.0, 12, 25));
     }
 
     #[test]

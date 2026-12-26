@@ -156,9 +156,9 @@ impl std::fmt::Debug for App {
 /// Whether `key` is a modifier on its own (Alt, AltGr, Ctrl, Shift, the
 /// Windows or Command key, Fn): those do not end the saver.  Utilities
 /// that hook a modifier (layout switchers on Right Alt, overlays on Alt)
-/// report it as pressed, again and again, with nobody at the keyboard; a
-/// user's log showed the saver ended by `AltGraph` 1.1 s after every
-/// start.  Any other key, a click or a movement still ends it.
+/// report it as pressed, again and again, with nobody at the keyboard,
+/// which would end the saver right after it starts.  Any other key, a
+/// click or a movement still ends it.
 fn is_modifier(key: &Key) -> bool {
     matches!(
         key,
@@ -248,8 +248,8 @@ impl App {
                 let roles = Options::roles(&on, primary);
                 tracing::info!(screens = monitors.len(), primary, ?roles, "screens");
                 // A screen switched off gets no window at all: the desktop
-                // stays visible and usable there (the owner's users watch
-                // things on it).  Screens that are on but have no view in
+                // stays visible and usable there.  Screens that are on but
+                // have no view in
                 // the panorama are still covered, in black.
                 monitors
                     .iter()
@@ -859,7 +859,7 @@ impl ApplicationHandler<Tick> for App {
     /// screen is drawn on each tick (the present's own vsync wait counts
     /// against the period).  winit's timed wake-ups were far too coarse
     /// on macOS (9 frames a second asked for 30), and skipping vsync
-    /// redraws spins, so the thread it is, as in NoSignal.
+    /// redraws spins, so the thread it is.
     fn user_event(&mut self, event_loop: &ActiveEventLoop, _tick: Tick) {
         for i in 0..self.screens.len() {
             self.redraw(event_loop, i);

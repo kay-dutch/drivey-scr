@@ -645,7 +645,7 @@ define_class!(
             // The host may release this view as soon as it has the window
             // (System Settings asks a throwaway preview view), and the
             // sheet's controls hold their target weakly, so the controller
-            // lives in `SHEET`, not in the view (fixed in NoSignal first).
+            // lives in `SHEET`, not in the view.
             // The previous one goes now that nothing is shown by it.
             let previous = SHEET.with(|cell| cell.borrow_mut().replace(sheet));
             drop(previous);
@@ -760,7 +760,7 @@ define_class!(
             // and stopped views stay still.  Only while System Settings is
             // open: WallpaperAgent also keeps a host with a view it only
             // draws, ready for the next run, and starting that one burned a
-            // third of a core unseen (found in NoSignal, 2026-12-04).
+            // third of a core unseen.
             // SAFETY: plain query on a fully initialised view.
             let animating = unsafe { self.isAnimating() };
             if !animating
@@ -848,8 +848,8 @@ impl DriveyView {
 
     /// Start again with the new settings when the settings file changed
     /// (looked at once a second).  Options runs in another process, so a
-    /// running preview kept the old ones until the next run (found in
-    /// NoSignal, 2026-12-04); hand edits of the file count too.
+    /// running preview kept the old ones until the next run; hand edits of
+    /// the file count too.
     fn restart_if_settings_changed(&self) {
         let iv = self.ivars();
         if iv.state.borrow().is_none() {
@@ -959,19 +959,19 @@ thread_local! {
 /// run: views it stops are often never destroyed, and the process lingers
 /// wedged, so Preview works once and nothing more (Aerial's
 /// ScreenSaverMinimal and liquid-glass-screensaver both document it; this
-/// is liquid-glass's fix, by way of NoSignal).  The host is disposable:
+/// is liquid-glass's fix).  The host is disposable:
 /// macOS starts a fresh one for the next run, preview or Options.
 ///
 /// Except a host that has served the Options sheet: System Settings keeps
 /// its connection to that one, and when it went away under it ("Legacy
 /// screen saver did terminate", ViewBridge error 17) Options showed
 /// nothing again until System Settings and legacyScreenSaver were
-/// restarted (2026-12-04).
+/// restarted.
 ///
 /// And no host at all while System Settings is open: it may be connected to
-/// any of them, the one drawing its preview too (NoSignal saw the next
-/// Options go to a fresh host and never show after that one quit), and the
-/// hosts cannot be told apart.  So only a run started by idle time, with
+/// any of them, the one drawing its preview too (the next Options can go to
+/// a fresh host and never show after that one quits), and the hosts cannot
+/// be told apart.  So only a run started by idle time, with
 /// System Settings closed, ends with its host.
 fn leave_host(why: &str) {
     if SERVED_OPTIONS.load(std::sync::atomic::Ordering::Relaxed) {
@@ -1102,9 +1102,8 @@ struct SheetIvars {
     weather: Retained<NSButton>,
     /// One per screen, left to right, toggling freely: ticking the first
     /// again whenever all were off made "screen 2 only" unreachable from
-    /// "screen 1 only" (found in NoSignal, 2026-12-10).  All off is
-    /// saved as is; the saver then runs on the first screen
-    /// (`ScreenRole::assign`), as NoSignal's sheet does.
+    /// "screen 1 only".  All off is saved as is; the saver then runs on the
+    /// first screen (`ScreenRole::assign`).
     screens: Vec<Retained<NSButton>>,
     /// The panel the controls moved to when System Settings did not show
     /// the sheet (see `SettingsSheet::check_shown`).
@@ -1362,8 +1361,7 @@ impl SettingsSheet {
             .position(|s| s.frame().origin.x == 0.0 && s.frame().origin.y == 0.0)
             .unwrap_or(0);
         // Each row laid out end to end by the boxes' own widths: at a fixed
-        // 62-point pitch the 90-wide "(main)" box covered the next one
-        // (found in Matrix Dreams, 2026-12-12).
+        // 62-point pitch the 90-wide "(main)" box covered the next one.
         let mut next_x = 180.0;
         let screens: Vec<Retained<NSButton>> = (0..all.len().max(1))
             .map(|i| {
@@ -1558,8 +1556,8 @@ impl SettingsSheet {
     /// Whether System Settings shows the sheet; at 0.6 s, if it plainly
     /// does not, move the controls to a panel of our own.
     ///
-    /// Apple's bug (macOS 26/27; found by NoSignal, after ascii-reef 1.0.6
-    /// and ReMystery): after the screen saver list in System Settings is
+    /// Apple's bug (macOS 26/27): after the screen saver list in System
+    /// Settings is
     /// closed and opened again, or another saver picked, `configureSheet`
     /// is called and the sheet begun in this process, but it never reaches
     /// System Settings: ViewBridge holds it until the window it is attached

@@ -55,7 +55,7 @@ func allSubviews(_ v: NSView) -> [NSView] { v.subviews + v.subviews.flatMap(allS
 // SAVER_HOST_DROP_VIEW=1, implied by more than one round, asks a fresh
 // zero-size preview view (a "ghost") for each sheet and releases it before
 // the sheet is used, as System Settings does (the controls must keep
-// working; from NoSignal's host).  The exit status is 1 unless every
+// working).  The exit status is 1 unless every
 // round's sheet ended.
 let env = ProcessInfo.processInfo.environment
 let rounds = max(Int(env["SAVER_HOST_ROUNDS"] ?? "1") ?? 1, 1)

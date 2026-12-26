@@ -79,8 +79,7 @@ pub const LOOK_NAMES: [&str; 5] = [
 /// switches (a screen past the end of `switches` is on), and when none of
 /// them is on, the first.  Ticked screens need not be connected now ("2
 /// and 3" on a laptop alone): something must still show.  Every caller
-/// takes its roles and its windows from this one list (the owner's rule
-/// for all his savers, 2026-12-11).
+/// takes its roles and its windows from this one list.
 pub fn screens_on(switches: &[bool], connected: usize) -> Vec<bool> {
     let mut on: Vec<bool> = (0..connected)
         .map(|i| switches.get(i).copied().unwrap_or(true))
@@ -123,8 +122,7 @@ pub struct Settings {
     pub speed: f32,
     /// Other cars on the road.
     pub cars: u32,
-    /// The dashboard in the driver's view (off: the owner finds it
-    /// distracting).
+    /// The dashboard in the driver's view (off by default).
     pub dashboard: bool,
     /// How the drive is drawn.
     pub look: Look,
