@@ -103,8 +103,14 @@ fn vs_main(v: VertexIn) -> VertexOut {
         // like a coach window (lamp 3, below) after sunset.
         out.stripe = 3.0;
     } else if light >= 222.0 && light < 238.0 {
-        // A billboard's colour (drivey_core::billboard): 21 and up.
-        out.stripe = light - 201.0;
+        // A billboard's colour (drivey_core::billboard): 31 and up.
+        out.stripe = light - 191.0;
+    } else if light >= 190.0 && light < 204.0 {
+        // A modern hot-air balloon's colour: stripe colours 10 up.
+        out.stripe = light - 179.0;
+    } else if light >= 204.0 && light < 218.0 {
+        // The same lit from inside by its burner: negative.
+        out.stripe = -(light - 193.0);
     } else if light == 238.0 {
         // A City tower's window: static, so its position is the world's.
         out.window = vec4<f32>(v.position, 1.0);
@@ -464,8 +470,13 @@ fn rand(uv: vec2<f32>, t: f32) -> f32 {
     return fract(sin(sn) * c + t);
 }
 
-// Balloons' gore colours (drivey_core::air::STRIPES): the muted ones of
-// 19th-century balloons.
+// How brightly a hot-air balloon's envelope glows when its burner lights
+// it from inside after sunset.
+const BALLOON_GLOW: vec3<f32> = vec3<f32>(1.25, 1.1, 0.9);
+
+// Painted colours (drivey_core::air): balloons' gores, the muted ones of
+// 19th-century balloons; the Albatross's paint; modern hot-air balloons'
+// bright ones.
 fn stripe_colour(i: u32) -> vec3<f32> {
     switch i {
         case 0u: { return vec3<f32>(0.93, 0.88, 0.74); }
@@ -478,6 +489,24 @@ fn stripe_colour(i: u32) -> vec3<f32> {
         case 7u: { return vec3<f32>(0.45, 0.2, 0.32); }
         // The Albatross: deep blue hull, red band and pennant.
         case 8u: { return vec3<f32>(0.05, 0.3, 0.7); }
+        case 9u: { return vec3<f32>(0.92, 0.12, 0.1); }
+        // Modern hot-air balloons (drivey_core::air::hot_air): deep red,
+        // orange, golden yellow, lime, emerald, teal, sky blue, royal blue,
+        // navy, purple, magenta, pink, white, black.
+        case 10u: { return vec3<f32>(0.86, 0.06, 0.08); }
+        case 11u: { return vec3<f32>(1.0, 0.42, 0.0); }
+        case 12u: { return vec3<f32>(1.0, 0.78, 0.0); }
+        case 13u: { return vec3<f32>(0.45, 0.8, 0.05); }
+        case 14u: { return vec3<f32>(0.0, 0.55, 0.25); }
+        case 15u: { return vec3<f32>(0.0, 0.55, 0.6); }
+        case 16u: { return vec3<f32>(0.1, 0.55, 0.95); }
+        case 17u: { return vec3<f32>(0.06, 0.18, 0.78); }
+        case 18u: { return vec3<f32>(0.04, 0.07, 0.38); }
+        case 19u: { return vec3<f32>(0.42, 0.08, 0.62); }
+        case 20u: { return vec3<f32>(0.9, 0.06, 0.5); }
+        case 21u: { return vec3<f32>(1.0, 0.45, 0.65); }
+        case 22u: { return vec3<f32>(0.96, 0.95, 0.92); }
+        case 23u: { return vec3<f32>(0.04, 0.04, 0.05); }
         default: { return vec3<f32>(0.92, 0.12, 0.1); }
     }
 }
@@ -509,11 +538,16 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
             color = mix(off, color, u.resolution.z);
         }
     }
-    if in.stripe > 20.5 && u.paint.y > 0.5 {
+    if in.stripe < -0.5 && u.paint.y > 0.5 {
+        // A hot-air balloon lit by its burner: its colour in the sky's
+        // light by day, glowing from inside after sunset.
+        let paint = stripe_colour(u32(-in.stripe - 0.5));
+        color = paint * mix(u.light_tint.rgb, BALLOON_GLOW, u.resolution.z);
+    } else if in.stripe > 30.5 && u.paint.y > 0.5 {
         // A billboard's picture: its own colour in the Cartoon look, faded
         // into the scene's shade by day and lit by its lamps after sunset.
         // The clock's orange segments (colour 6) shine by day too.
-        let k = u32(in.stripe - 20.5);
+        let k = u32(in.stripe - 30.5);
         let paint = board_colour(k);
         let shown = select(BOARD_DAY, 1.0, k == BOARD_LED);
         let day = mix(color, paint * u.light_tint.rgb, shown);

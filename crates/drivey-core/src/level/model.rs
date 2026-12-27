@@ -21,7 +21,8 @@ pub struct Models {
     /// World geometry with alpha 1.
     pub opaque: MeshData,
     /// Rock made in code that keeps the level's own colour in the Cartoon
-    /// look (the coast's cliff and headland), opaque.
+    /// look (the coast's cliff and headland), or Overpass's concrete
+    /// structure, which takes concrete's; opaque.
     pub rock: MeshData,
     /// A river's surface, which the Cartoon look colours as water.
     pub water: MeshData,
@@ -785,8 +786,9 @@ pub(super) fn model(level: &Level, seed: u64) -> Result<Models, LevelError> {
     });
     let parallel = keep_out(&level.items, parallel);
     let mut models: Vec<Model> = Vec::new();
-    // Whether each of `models` is a river's surface.
+    // Whether each of `models` is a river's surface, or concrete.
     let mut wet: Vec<bool> = Vec::new();
+    let mut stone: Vec<bool> = Vec::new();
     let mut stars: Vec<Star> = Vec::new();
     let mut cloud_models: Vec<Model> = Vec::new();
     let mut bulbs = lights::Bulbs::default();
@@ -799,7 +801,10 @@ pub(super) fn model(level: &Level, seed: u64) -> Result<Models, LevelError> {
                 lights::lights(level, item, &m, &mut bulbs);
                 let river =
                     matches!(item, Item::Shape(shape) if crate::coast::is_water(level, shape));
+                let concrete =
+                    matches!(item, Item::Shape(shape) if crate::coast::is_concrete(level, shape));
                 wet.resize(wet.len() + m.len(), river);
+                stone.resize(stone.len() + m.len(), concrete);
                 models.extend(m);
                 stars.extend(s);
             }
@@ -818,6 +823,7 @@ pub(super) fn model(level: &Level, seed: u64) -> Result<Models, LevelError> {
                     }
                 }
                 wet.resize(wet.len() + m.len(), false);
+                stone.resize(stone.len() + m.len(), false);
                 models.extend(m);
             }
             (Item::Clouds(c), None) => cloud_models.push(model_clouds(c, &mut rng)),
@@ -834,10 +840,12 @@ pub(super) fn model(level: &Level, seed: u64) -> Result<Models, LevelError> {
     // One id per piece, as Drivey.js gives each geometry its own colour
     // for the blueprint look; 0 is the background.
     let mut ids = 1..;
-    for ((model, mut mesh), river) in models.iter().zip(meshes).zip(wet) {
+    for (((model, mut mesh), river), concrete) in models.iter().zip(meshes).zip(wet).zip(stone) {
         mesh.set_id(ids.next().unwrap_or(0));
         if river {
             water.append(mesh);
+        } else if concrete {
+            rock.append(mesh);
         } else if model.is_transparent() {
             transparent.append(mesh);
         } else {

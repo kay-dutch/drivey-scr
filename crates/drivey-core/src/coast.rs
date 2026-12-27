@@ -71,6 +71,25 @@ pub fn is_water(level: &Level, shape: &Shape) -> bool {
     level.name == "Overpass" && shape.id.as_deref() == Some("marshland")
 }
 
+/// Whether `shape` is part of Overpass's own structure (its shoulders,
+/// rails and stakes, the deck's underside, supports and columns), which
+/// the Cartoon look draws in concrete rather than in the marsh's green.
+pub fn is_concrete(level: &Level, shape: &Shape) -> bool {
+    level.name == "Overpass"
+        && matches!(
+            shape.id.as_deref(),
+            Some(
+                "shoulder"
+                    | "underneath"
+                    | "rails"
+                    | "railsTop"
+                    | "railStakes"
+                    | "supports"
+                    | "columns"
+            )
+        )
+}
+
 /// Whether `shape` is one of the level's own cliffs, which the coast's
 /// cliff replaces.
 pub fn replaces(level: &Level, shape: &Shape) -> bool {

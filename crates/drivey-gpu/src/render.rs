@@ -461,6 +461,9 @@ pub struct Scene {
     /// Whether the ground is the sea (the coast road), which the Cartoon
     /// look colours as water rather than as land.
     sea: bool,
+    /// The colour the rock part takes in the Cartoon look before the time
+    /// of day lights it: the level's own, or Overpass's concrete.
+    rock_tint: [f32; 3],
 }
 
 impl Scene {
@@ -541,6 +544,11 @@ impl Scene {
             open_sky: drivey_core::weather::suits(level),
             own_land: drivey_core::west::runs_on(level) || level.name == "Overpass",
             sea: drivey_core::coast::runs_on(level),
+            rock_tint: if level.name == "Overpass" {
+                CONCRETE
+            } else {
+                tints.full
+            },
             tints,
         }
     }
@@ -1650,8 +1658,9 @@ enum Part {
     Land,
     /// The sky dome, clouds and the night sky.
     Sky,
-    /// Rock that keeps the level's own colour, lit by the time of day, in
-    /// the Cartoon look (the coast's cliff), whatever the rest takes.
+    /// Rock that keeps the level's own colour (the coast's cliff), or
+    /// concrete (Overpass's structure), lit by the time of day, in the
+    /// Cartoon look, whatever the rest takes.
     Rock,
     /// A river's surface: water's blues in the Cartoon look, the land's
     /// palette otherwise.
@@ -1783,6 +1792,8 @@ fn land_light(tint: [f32; 3], sky: [f32; 3], light: [f32; 3], elevation: f32) ->
 
 /// The sea's very dark blue at night.
 const SEA_NIGHT: [f32; 3] = [0.02, 0.03, 0.1];
+/// Overpass's concrete in the Cartoon look: a warm pale grey.
+const CONCRETE: [f32; 3] = [0.7, 0.68, 0.63];
 
 /// The sea's full tint in the Cartoon look: the midday sky's blue, only
 /// darker as the sky's `light` dims (never taking its sunset hues), going
@@ -1820,7 +1831,9 @@ fn look_palette(scene: &Scene, frame: &Frame<'_>, part: Part) -> (Tints, [f32; 3
     if frame.look == Look::Cartoon && scene.open_sky {
         let sun = crate::clock::sun_now();
         let (sky, light) = day_light(sun);
-        let full = if (scene.own_land && part == Part::Land) || part == Part::Rock {
+        let full = if part == Part::Rock {
+            land_light(scene.rock_tint, sky, light, sun.elevation as f32)
+        } else if scene.own_land && part == Part::Land {
             land_light(scene.tints.full, sky, light, sun.elevation as f32)
         } else {
             sky
