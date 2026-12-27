@@ -91,6 +91,8 @@ const HOT_AIR_BOB: (f64, f64) = (3.0, 6.0);
 const HOT_AIR_SPREAD: (f64, f64) = (500.0, 250.0);
 /// The size of a burner's flame, metres.
 const FLAME: f32 = 1.4;
+/// How far off a balloon is out of sight even in front, metres.
+const OUT_OF_SIGHT: f64 = 2500.0;
 /// Size of its navigation lamps, metres.
 const NAV_LAMP: f32 = 2.5;
 
@@ -519,12 +521,15 @@ fn dirigible(d: &Dirigible) -> (MeshData, Vec<(DVec3, u32)>) {
 #[derive(Debug, Clone)]
 enum Course {
     /// Drifting along a line from `from` along `along`, `span` metres long,
-    /// starting `start` metres along and coming round again at the end.
+    /// starting `start` metres along; past the end it drifts on until out
+    /// of sight, then comes round again from the start once that is out of
+    /// sight too, `shift` metres back.
     Drift {
         from: DVec2,
         along: DVec2,
         span: f64,
         start: f64,
+        shift: f64,
     },
     /// Backwards round `way` (against the viewer), from `start` metres
     /// round it.
@@ -543,6 +548,8 @@ struct Flight {
     /// A balloon's slow turn about its rope, radians a second.
     spin: f64,
     heading: f64,
+    /// Past its line's end and out of sight, waiting to come round again.
+    gone: bool,
 }
 
 /// Balloons drifting with one wind over a level centred on `centre` and
@@ -572,12 +579,14 @@ fn drift(
                     along: wind,
                     span,
                     start,
+                    shift: 0.0,
                 },
                 speed: range(rng, BALLOON_SPEED),
                 height: range(rng, height),
                 bob: (range(rng, bob), range(rng, (60.0, 120.0)), rng.f64() * TAU),
                 spin: range(rng, (-0.02, 0.02)),
                 heading: rng.f64() * TAU,
+                gone: false,
             }
         })
         .collect()
@@ -635,6 +644,8 @@ pub struct Air {
     /// The helicopter and airliners over the City.
     skyline: Option<skyline::Skyline>,
     time: f64,
+    /// Where the viewer is and which way they look (unit), if known.
+    eye: Option<(DVec2, DVec2)>,
     /// Each model's lamps, in its own frame.
     lamps_of: Vec<Vec<(DVec3, u32)>>,
     /// The size of each model's lamps, metres.
@@ -713,6 +724,7 @@ impl Air {
                     ),
                     spin: 0.0,
                     heading: 0.0,
+                    gone: false,
                 });
                 (flights, lamps)
             }
@@ -741,6 +753,7 @@ impl Air {
             albatross,
             skyline,
             time: 0.0,
+            eye: None,
             lamps_of,
             lamp_sizes,
             lamps: Vec::new(),
@@ -749,9 +762,40 @@ impl Air {
         air
     }
 
+    /// Tell where the viewer is and the way they look, so that balloons
+    /// leave and come round again only out of their sight.
+    pub fn watch(&mut self, at: DVec2, heading: f64) {
+        self.eye = Some((at, DVec2::from_angle(heading)));
+    }
+
     /// Advance `dt` seconds.
     pub fn step(&mut self, dt: f64) {
         self.time += dt;
+        let eye = self.eye;
+        // Without a viewer everything is out of sight.
+        let hidden = |p: DVec2| {
+            eye.is_none_or(|(at, look)| (p - at).dot(look) < 0.0 || p.distance(at) > OUT_OF_SIGHT)
+        };
+        for f in &mut self.flights {
+            let Course::Drift {
+                from,
+                along,
+                span,
+                start,
+                ref mut shift,
+            } = f.course
+            else {
+                continue;
+            };
+            let s = start + f.speed * self.time - *shift;
+            if !f.gone && s > span && hidden(from + along * s) {
+                f.gone = true;
+            }
+            if f.gone && hidden(from) {
+                f.gone = false;
+                *shift += s;
+            }
+        }
         self.place_lamps();
     }
 
@@ -763,7 +807,7 @@ impl Air {
     fn place_lamps(&mut self) {
         let mut lamps = std::mem::take(&mut self.lamps);
         lamps.clear();
-        for (model, pose) in self.poses() {
+        for (model, pose, glow) in self.instances() {
             let m = crate::camera::car_model(&pose);
             let size = self.lamp_sizes.get(model).copied().unwrap_or(NAV_LAMP);
             let beacon = self.time.fract() < BEACON_ON;
@@ -776,7 +820,7 @@ impl Air {
                     let at = m.transform_point3(p);
                     match c {
                         HANGING => Some(Star::lantern(at, LANTERN)),
-                        BURNER => Some(Star::lantern(at, FLAME)),
+                        BURNER => (glow > 0.02).then(|| Star::lantern(at, FLAME * glow)),
                         BEACON => beacon.then(|| Star::lamp(at, size, 1)),
                         STROBE => strobe.then(|| Star::lamp(at, size * 1.4, 0)),
                         c => Some(Star::lamp(at, size, c)),
@@ -793,10 +837,11 @@ impl Air {
             Course::Drift {
                 from,
                 along,
-                span,
                 start,
+                shift,
+                ..
             } => {
-                let s = (start + flight.speed * time).rem_euclid(span);
+                let s = start + flight.speed * time - shift;
                 (from + along * s, flight.heading + flight.spin * time)
             }
             Course::Beside { ref way, start } => way.place(start - flight.speed * time),
@@ -806,8 +851,18 @@ impl Air {
     /// Every model to draw now: an index into [`build_models`] and its
     /// pose.
     pub fn poses(&self) -> Vec<(usize, Pose)> {
+        self.instances()
+            .into_iter()
+            .map(|(model, pose, _)| (model, pose))
+            .collect()
+    }
+
+    /// [`Self::poses`] with how strongly each glows from inside, 0 to 1
+    /// (a hot-air balloon's burner; 0 for the rest).
+    pub fn instances(&self) -> Vec<(usize, Pose, f32)> {
         self.flights
             .iter()
+            .filter(|f| !f.gone)
             .map(|f| {
                 let (at, heading) = Air::at(f, self.time);
                 let (amp, period, phase) = f.bob;
@@ -817,16 +872,20 @@ impl Air {
                     ..Pose::new(at, heading)
                 };
                 let mut model = f.model;
+                let mut glow = 0.0;
                 if self.craft == Craft::HotAir {
                     if model == BALLOONS {
                         // Nosing gently up and down as it rises and sinks.
                         pose.climb = 0.02 * wave.cos();
-                    } else if hot_air::burner_on(model, self.time) {
-                        // Lit by its burner while it fires.
-                        model += BALLOONS + 1;
+                    } else {
+                        glow = hot_air::burner(model, self.time) as f32;
+                        if glow > 0.0 {
+                            // Lit by its burner while it fires.
+                            model += BALLOONS + 1;
+                        }
                     }
                 }
-                (model, pose)
+                (model, pose, glow)
             })
             .chain(self.albatross.as_ref().map(|a| {
                 let (at, heading, height, roll, frame) = a.at(self.time);
@@ -835,7 +894,7 @@ impl Air {
                     roll,
                     ..Pose::new(at, heading)
                 };
-                (BALLOONS + frame, pose)
+                (BALLOONS + frame, pose, 0.0)
             }))
             .chain(self.skyline.iter().flat_map(|sky| {
                 sky.places(self.time).into_iter().map(|p| {
@@ -845,7 +904,7 @@ impl Air {
                         climb: p.climb,
                         ..Pose::new(p.at, p.heading)
                     };
-                    (p.model, pose)
+                    (p.model, pose, 0.0)
                 })
             }))
             .collect()
@@ -921,6 +980,53 @@ mod tests {
                     assert!(aside > 180, "{name}: beside the road {aside} of 200");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn balloons_leave_and_come_round_again_out_of_sight() {
+        for (name, kind) in [
+            ("TrainTracks", Craft::Balloon),
+            ("Overpass", Craft::HotAir),
+            ("CliffsideBeach", Craft::HotAir),
+        ] {
+            let models = level(name).model(3).unwrap();
+            let road = models.main_road();
+            let mut air = Air::new(kind, road, 3);
+            let lap = road.length();
+            let (mut left, mut came) = (0, 0);
+            // Driving round at 25 m/s for two hours, watched each second.
+            for k in 0..7200 {
+                let along = (f64::from(k) * 25.0 / lap).fract();
+                let at = road.point(along);
+                let ahead = road.point((along + 0.001).fract()) - at;
+                air.watch(at, ahead.y.atan2(ahead.x));
+                let look = ahead.normalize();
+                let seen = |p: DVec2| (p - at).dot(look) > 0.0 && p.distance(at) < OUT_OF_SIGHT;
+                let before: Vec<(bool, DVec2)> = air
+                    .flights
+                    .iter()
+                    .map(|f| (f.gone, Air::at(f, air.time).0))
+                    .collect();
+                air.step(1.0);
+                for (f, &(gone, was)) in air.flights.iter().zip(&before) {
+                    if !gone && f.gone {
+                        left += 1;
+                        assert!(!seen(was), "{name}: a balloon vanished in sight");
+                    }
+                    if gone && !f.gone {
+                        came += 1;
+                        assert!(
+                            !seen(Air::at(f, air.time).0),
+                            "{name}: one appeared in sight"
+                        );
+                    }
+                }
+            }
+            assert!(
+                left > 1 && came > 1,
+                "{name}: {left} left, {came} came round"
+            );
         }
     }
 

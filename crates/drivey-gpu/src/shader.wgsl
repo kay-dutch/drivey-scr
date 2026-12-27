@@ -11,7 +11,8 @@ struct Uniforms {
     projection: mat4x4<f32>,
     gl_projection: mat4x4<f32>,
     // xy = resolution in pixels, z = how lit the obstruction lights are
-    // (0 by day: the colour of their structure)
+    // (0 by day: the colour of their structure), w = how strongly a posed
+    // model glows from inside (a hot-air balloon's burner)
     resolution: vec4<f32>,
     // x = scramble, y = dither magnitude, z = fade to the background
     params: vec4<f32>,
@@ -542,7 +543,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         // A hot-air balloon lit by its burner: its colour in the sky's
         // light by day, glowing from inside after sunset.
         let paint = stripe_colour(u32(-in.stripe - 0.5));
-        color = paint * mix(u.light_tint.rgb, BALLOON_GLOW, u.resolution.z);
+        color = paint * mix(u.light_tint.rgb, BALLOON_GLOW, u.resolution.z * u.resolution.w);
     } else if in.stripe > 30.5 && u.paint.y > 0.5 {
         // A billboard's picture: its own colour in the Cartoon look, faded
         // into the scene's shade by day and lit by its lamps after sunset.

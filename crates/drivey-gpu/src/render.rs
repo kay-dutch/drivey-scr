@@ -384,6 +384,9 @@ pub struct CarInstance {
     pub model: usize,
     /// Position and heading.
     pub pose: Pose,
+    /// How strongly it glows from inside, 0 to 1 (a hot-air balloon's
+    /// burner).
+    pub glow: f32,
 }
 
 /// Everything that changes from frame to frame.
@@ -1240,7 +1243,8 @@ impl Renderer {
             .cars
             .iter()
             .map(|car| {
-                let u = self.uniforms(matrix * car_model(&car.pose), scene, frame);
+                let mut u = self.uniforms(matrix * car_model(&car.pose), scene, frame);
+                u.resolution[3] = car.glow;
                 self.uniforms.push(&u)
             })
             .collect();

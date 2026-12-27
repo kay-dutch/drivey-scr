@@ -32,6 +32,12 @@ const BURNER: f64 = 1.8;
 const MOUTH_Z: f64 = 5.5;
 /// The skirt hanging from the mouth, metres.
 const SKIRT: f64 = 1.1;
+/// A burst of the burner: how long it burns, how long its flame takes to
+/// build up and to die away, seconds, and how much it flickers.
+const BURN: f64 = 4.0;
+const FLAME_UP: f64 = 0.5;
+const FLAME_DOWN: f64 = 1.2;
+const FLICKER: f64 = 0.25;
 /// The envelope's panels round and up, from the mouth to the equator and
 /// on to the crown, each drawn as `SUB` by `SUB` facets so that the
 /// envelope is round.
@@ -286,13 +292,23 @@ fn colour(pattern: Pattern, n: usize, row: usize, gore: usize) -> usize {
     }
 }
 
-/// Whether the burner of the balloon `index` is firing at `time`: a burst
-/// of a few seconds every half minute or so, each balloon at its own
-/// moments.
-pub(super) fn burner_on(index: usize, time: f64) -> bool {
+/// How strongly the burner of the balloon `index` burns at `time`, 0 to
+/// 1: a burst of a few seconds every half minute or so, each balloon at
+/// its own moments, the flame building up and dying away, flickering.
+pub(super) fn burner(index: usize, time: f64) -> f64 {
     let period = 24.0 + 7.0 * (index % 4) as f64;
     let phase = (index as f64 * 0.618).fract();
-    (time / period + phase).fract() < 4.0 / period
+    let t = (time / period + phase).fract() * period;
+    let flame = smooth(t / FLAME_UP) * (1.0 - smooth((t - BURN) / FLAME_DOWN));
+    // Roaring: the flame flickers while it burns.
+    let roar = 0.5 + 0.25 * (time * 23.0 + index as f64).sin() + 0.25 * (time * 37.0).sin();
+    flame * (1.0 - FLICKER * roar)
+}
+
+/// 0 below 0, 1 above 1, easing in and out between.
+fn smooth(x: f64) -> f64 {
+    let x = x.clamp(0.0, 1.0);
+    x * x * (3.0 - 2.0 * x)
 }
 
 /// A radius for the next balloon's envelope.
@@ -372,13 +388,31 @@ mod tests {
 
     #[test]
     fn burners_fire_now_and_then_each_at_its_own_moments() {
+        let on = |i: usize, t: f64| burner(i, t) > 0.1;
         for index in 0..5 {
-            let on = (0..600).filter(|&t| burner_on(index, f64::from(t))).count();
-            assert!((40..160).contains(&on), "balloon {index}: {on} s of 600");
+            let lit = (0..600).filter(|&t| on(index, f64::from(t))).count();
+            assert!((40..160).contains(&lit), "balloon {index}: {lit} s of 600");
         }
         let together = (0..600)
-            .filter(|&t| (0..5).all(|i| burner_on(i, f64::from(t))))
+            .filter(|&t| (0..5).all(|i| on(i, f64::from(t))))
             .count();
         assert!(together < 30);
+    }
+
+    #[test]
+    fn a_burner_flame_builds_up_and_dies_away() {
+        // Never more than a small step from one frame to the next.
+        for index in 0..5 {
+            let mut last = burner(index, 0.0);
+            for frame in 1..36_000 {
+                let now = burner(index, f64::from(frame) / 60.0);
+                assert!((0.0..=1.0).contains(&now));
+                assert!(
+                    (now - last).abs() < 0.12,
+                    "balloon {index} at frame {frame}"
+                );
+                last = now;
+            }
+        }
     }
 }

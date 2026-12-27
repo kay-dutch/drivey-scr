@@ -115,6 +115,8 @@ impl Loaded {
 
     fn step_air(&mut self, dt: f64) {
         if let Some(air) = &mut self.air {
+            let eye = self.sim.pose();
+            air.watch(eye.position, eye.angle);
             air.step(dt);
         }
     }
@@ -207,6 +209,7 @@ impl Loaded {
             .map(|(i, car)| CarInstance {
                 model: i + 1,
                 pose: self.on_road(car),
+                glow: 0.0,
             })
             .collect();
         if let Some(trains) = &self.trains {
@@ -217,6 +220,7 @@ impl Loaded {
                     .map(|(wagon, pose)| CarInstance {
                         model: self.train_models + wagon.model(),
                         pose,
+                        glow: 0.0,
                     }),
             );
         }
@@ -224,13 +228,19 @@ impl Loaded {
             cars.extend(sea.poses().into_iter().map(|(model, pose)| CarInstance {
                 model: self.sea_models + model,
                 pose,
+                glow: 0.0,
             }));
         }
         if let Some(air) = &self.air {
-            cars.extend(air.poses().into_iter().map(|(model, pose)| CarInstance {
-                model: self.air_models + model,
-                pose,
-            }));
+            cars.extend(
+                air.instances()
+                    .into_iter()
+                    .map(|(model, pose, glow)| CarInstance {
+                        model: self.air_models + model,
+                        pose,
+                        glow,
+                    }),
+            );
         }
         if !self.boards.is_empty() {
             let minutes = crate::clock::local_minutes();
@@ -240,6 +250,7 @@ impl Loaded {
                     .map(|(digit, pose)| CarInstance {
                         model: self.board_models + digit,
                         pose,
+                        glow: 0.0,
                     }),
             );
         }
@@ -247,6 +258,7 @@ impl Loaded {
             cars.push(CarInstance {
                 model: 0,
                 pose: self.on_road(&self.sim.car),
+                glow: 0.0,
             });
         }
         cars
