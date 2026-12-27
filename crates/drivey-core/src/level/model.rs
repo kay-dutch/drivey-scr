@@ -42,6 +42,29 @@ pub struct Models {
 }
 
 impl Models {
+    /// Add `scenery` built after the level: its meshes to the opaque
+    /// geometry, each with an id of its own past every id in use, and
+    /// its lamps to the stars.
+    pub fn add_scenery(&mut self, scenery: crate::mesh::Scenery) {
+        let first = [
+            &self.opaque,
+            &self.rock,
+            &self.water,
+            &self.transparent,
+            &self.clouds,
+        ]
+        .iter()
+        .flat_map(|m| m.vertices.iter().map(|v| v.id))
+        .max()
+        .unwrap_or(0)
+            + 1;
+        for (id, mut mesh) in (first..).zip(scenery.meshes) {
+            mesh.set_id(id);
+            self.opaque.append(mesh);
+        }
+        self.stars.extend(scenery.lanterns);
+    }
+
     /// The main road.
     pub fn main_road(&self) -> &Road {
         self.roads
@@ -767,6 +790,8 @@ pub(super) fn model(level: &Level, seed: u64) -> Result<Models, LevelError> {
     let mut stars: Vec<Star> = Vec::new();
     let mut cloud_models: Vec<Model> = Vec::new();
     let mut bulbs = lights::Bulbs::default();
+    // The cityscape's towers, for the City's windows and rooftops.
+    let mut towers: Vec<crate::city::Tower> = Vec::new();
     for (item, modelled) in level.items.iter().zip(parallel) {
         match (item, modelled) {
             (_, Some(result)) => {
@@ -781,6 +806,17 @@ pub(super) fn model(level: &Level, seed: u64) -> Result<Models, LevelError> {
             (Item::Cityscape(city), None) => {
                 let m = model_cityscape(city, &roads, &mut rng)?;
                 lights::lights(level, item, &m, &mut bulbs);
+                for model in &m {
+                    for polygon in model.groups.iter().flatten() {
+                        let centre = polygon.iter().map(|p| p.truncate()).sum::<DVec2>()
+                            / polygon.len().max(1) as f64;
+                        towers.push(crate::city::Tower {
+                            centre,
+                            width: city.width,
+                            height: model.height,
+                        });
+                    }
+                }
                 wet.resize(wet.len() + m.len(), false);
                 models.extend(m);
             }
@@ -810,6 +846,14 @@ pub(super) fn model(level: &Level, seed: u64) -> Result<Models, LevelError> {
     }
     if crate::west::runs_on(level) {
         let scenery = crate::west::scenery(roads.road(super::MAIN_ROAD)?, seed);
+        for mut mesh in scenery.meshes {
+            mesh.set_id(ids.next().unwrap_or(0));
+            opaque.append(mesh);
+        }
+        stars.extend(scenery.lanterns);
+    }
+    if crate::city::runs_on(level) {
+        let scenery = crate::city::scenery(&towers, seed);
         for mut mesh in scenery.meshes {
             mesh.set_id(ids.next().unwrap_or(0));
             opaque.append(mesh);

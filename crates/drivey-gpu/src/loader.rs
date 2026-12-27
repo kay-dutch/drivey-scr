@@ -5,6 +5,7 @@ use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
 use drivey_core::air::{self, Air};
+use drivey_core::billboard::{self, Board};
 use drivey_core::camera::{Mount, View};
 use drivey_core::car::DrivingSide;
 use drivey_core::cargen::{CarModel, build_car};
@@ -52,6 +53,10 @@ pub struct Loaded {
     pub air: Option<Air>,
     /// Index of the first aircraft model in `car_models`.
     air_models: usize,
+    /// The City's billboards (none elsewhere), for their clocks.
+    boards: Vec<Board>,
+    /// Index of the first clock digit model in `car_models`.
+    board_models: usize,
     /// The lamps on what moves, the boats' and the aircraft's, gathered
     /// after each step.
     lamps: Vec<drivey_core::Star>,
@@ -227,6 +232,17 @@ impl Loaded {
                 pose,
             }));
         }
+        if !self.boards.is_empty() {
+            let minutes = crate::clock::local_minutes();
+            cars.extend(
+                billboard::clock_poses(&self.boards, minutes)
+                    .into_iter()
+                    .map(|(digit, pose)| CarInstance {
+                        model: self.board_models + digit,
+                        pose,
+                    }),
+            );
+        }
         if matches!(view.mount, Mount::Hood | Mount::Chase) && !train::runs_on(&self.level) {
             cars.push(CarInstance {
                 model: 0,
@@ -326,7 +342,7 @@ impl Loader {
         let text = self.text(name)?;
         let level = Level::parse(&text).with_context(|| format!("parsing level {name}"))?;
         let started = Instant::now();
-        let models = level
+        let mut models = level
             .model(seed)
             .with_context(|| format!("modelling {}", level.name))?;
         let speed = drivey_core::Settings {
@@ -382,6 +398,18 @@ impl Loader {
             car_models.extend(air::build_models(craft, seed));
             Air::new(craft, models.main_road(), seed)
         });
+        // The City's billboard pictures; their clocks' digits are posed
+        // each frame.
+        let board_models = car_models.len();
+        let boards = if billboard::runs_on(&level) {
+            let festive = crate::clock::festive_now();
+            let boards = billboard::boards(&level, models.main_road(), seed, festive);
+            models.add_scenery(billboard::scenery(&boards, seed));
+            car_models.extend(billboard::digit_models());
+            boards
+        } else {
+            Vec::new()
+        };
         let weather = (self.weather && weather::suits(&level)).then(|| {
             // The clouds spread over the main road and well past it.
             let road = models.main_road();
@@ -433,6 +461,8 @@ impl Loader {
             sea_models,
             air,
             air_models,
+            boards,
+            board_models,
             lamps: Vec::new(),
             side: self.side,
         };

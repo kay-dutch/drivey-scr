@@ -5,9 +5,11 @@
 //! See `HANDOFF.md` at the repository root for the design and the plan.
 
 pub mod air;
+pub mod billboard;
 pub mod camera;
 pub mod car;
 pub mod cargen;
+pub mod city;
 pub mod coast;
 pub mod cockpit;
 pub mod dashboard;

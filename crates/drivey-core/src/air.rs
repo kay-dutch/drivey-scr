@@ -5,13 +5,14 @@
 //! model +y forward, +x starboard, +z up, at the pose's height.
 
 mod albatross;
+mod skyline;
 
 use std::f64::consts::{PI, TAU};
 
 use glam::{DVec2, DVec3};
 
 use crate::cargen::CarModel;
-use crate::mesh::{MeshData, Star};
+use crate::mesh::{MeshData, Star, Vertex};
 use crate::road::Road;
 use crate::shapes::{Mesh, range};
 use crate::train::WINDOW_BLINK;
@@ -24,6 +25,9 @@ pub enum Craft {
     Balloon,
     /// A dirigible cruising round: the coast road and Overpass.
     Dirigible,
+    /// A helicopter circling the towers and now and then an airliner high
+    /// over them: the City.
+    City,
 }
 
 /// What flies over `level`, if anything.
@@ -32,6 +36,8 @@ pub fn craft(level: &Level) -> Option<Craft> {
         Some(Craft::Balloon)
     } else if crate::coast::runs_on(level) || level.name == "Overpass" {
         Some(Craft::Dirigible)
+    } else if crate::city::runs_on(level) {
+        Some(Craft::City)
     } else {
         None
     }
@@ -89,7 +95,114 @@ pub fn build_models(craft: Craft, seed: u64) -> Vec<CarModel> {
             }))
             .collect(),
         Craft::Dirigible => vec![solid(dirigible(&Dirigible::random(&mut rng)).0)],
+        Craft::City => skyline::models()
+            .into_iter()
+            .map(|(opaque, windows)| CarModel { opaque, windows })
+            .collect(),
     }
+}
+
+/// A closed way round a loop, its bends smoothed, with the distance along
+/// it to each point (the last the whole way round), for craft that fly
+/// round beside the road.
+#[derive(Debug, Clone)]
+struct Way {
+    points: Vec<DVec2>,
+    lengths: Vec<f64>,
+}
+
+impl Way {
+    /// Through `raw` (a closed loop, evenly spaced), smoothed by a moving
+    /// average `window` points each way, twice.
+    fn new(raw: &[DVec2], window: usize) -> Way {
+        let n = raw.len();
+        let smooth = |pts: &[DVec2]| -> Vec<DVec2> {
+            (0..n)
+                .map(|i| {
+                    let sum: DVec2 = (0..=2 * window)
+                        .map(|k| pts[(i + n * (window / n + 1) + k - window) % n])
+                        .sum();
+                    sum / (2 * window + 1) as f64
+                })
+                .collect()
+        };
+        let points = smooth(&smooth(raw));
+        let mut lengths = Vec::with_capacity(n + 1);
+        lengths.push(0.0);
+        for i in 0..n {
+            let last = lengths[i];
+            lengths.push(last + points[i].distance(points[(i + 1) % n]));
+        }
+        Way { points, lengths }
+    }
+
+    /// The whole way round, metres.
+    fn length(&self) -> f64 {
+        self.lengths[self.points.len()]
+    }
+
+    /// Where `s` metres round it is (any real; wraps), and the heading
+    /// going backwards round it.
+    fn place(&self, s: f64) -> (DVec2, f64) {
+        let n = self.points.len();
+        let s = s.rem_euclid(self.length());
+        let i = self.lengths.partition_point(|&l| l <= s).clamp(1, n) - 1;
+        let (a, b) = (self.points[i], self.points[(i + 1) % n]);
+        let k = ((s - self.lengths[i]) / (self.lengths[i + 1] - self.lengths[i]).max(1e-9))
+            .clamp(0.0, 1.0);
+        (a.lerp(b, k), (a - b).to_angle())
+    }
+}
+
+/// A searchlight's beam, in its craft's own frame (+y forward, +x to
+/// starboard): a square shaft from `lamp`, dipping `dip` radians below
+/// straight ahead, `length` metres long, its half-width growing from
+/// `width.0` to `width.1`; see-through, `alpha.0` at the lamp, `alpha.1`
+/// `knee` of the way along, and none at its end, so that it fades out in
+/// the air.  Shown after sunset in the Cartoon look only (blink 250).
+struct Beam {
+    lamp: DVec3,
+    dip: f64,
+    length: f64,
+    width: (f64, f64),
+    alpha: (f32, f32),
+    knee: f64,
+}
+
+/// The triangles of `b`, for a model's see-through part.
+fn beam(b: &Beam) -> MeshData {
+    let mut data = MeshData::default();
+    let dir = DVec3::new(0.0, b.dip.cos(), -b.dip.sin());
+    let up = DVec3::X.cross(dir).normalize();
+    let vertex = |p: DVec3, alpha: f32| Vertex {
+        pos: [p.x as f32, p.y as f32, p.z as f32],
+        shade: 1.0,
+        alpha,
+        fade: 0.0,
+        bulge: 0.0,
+        blink: crate::coast::BEAM_BLINK,
+        id: 0,
+    };
+    let corner = |r: f64, k: usize| {
+        let w = b.width.0 + (b.width.1 - b.width.0) * r / b.length;
+        let (x, z) = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)][k];
+        b.lamp + dir * r + (DVec3::X * x + up * z) * w
+    };
+    let stops = [
+        (0.0, b.alpha.0),
+        (b.knee * b.length, b.alpha.1),
+        (b.length, 0.0),
+    ];
+    for pair in stops.windows(2) {
+        let ((r0, a0), (r1, a1)) = (pair[0], pair[1]);
+        for k in 0..4 {
+            let j = (k + 1) % 4;
+            let (p, q) = (vertex(corner(r0, k), a0), vertex(corner(r0, j), a0));
+            let (c, d) = (vertex(corner(r1, j), a1), vertex(corner(r1, k), a1));
+            data.vertices.extend([p, q, c, p, c, d]);
+        }
+    }
+    data
 }
 
 /// The colours a balloon's gores may carry, in the Cartoon look (the
@@ -396,6 +509,16 @@ struct Flight {
 /// The colour number that marks a balloon's lantern among a model's
 /// lamps.
 const HANGING: u32 = u32::MAX;
+/// The colour numbers of a red beacon flashing once a second, and of a
+/// white strobe flashing twice in quick succession.
+const BEACON: u32 = u32::MAX - 1;
+const STROBE: u32 = u32::MAX - 2;
+/// How long a beacon's flash lasts, of its second; a strobe's cycle and
+/// its two flashes' starts and length, seconds.
+const BEACON_ON: f64 = 0.15;
+const STROBE_CYCLE: f64 = 1.3;
+const STROBE_FLASHES: [f64; 2] = [0.0, 0.16];
+const STROBE_ON: f64 = 0.05;
 
 /// Everything flying over a level.
 #[derive(Debug, Clone)]
@@ -404,9 +527,13 @@ pub struct Air {
     flights: Vec<Flight>,
     /// Robur's Albatross, now and then, over the railway.
     albatross: Option<albatross::Albatross>,
+    /// The helicopter and airliners over the City.
+    skyline: Option<skyline::Skyline>,
     time: f64,
     /// Each model's lamps, in its own frame.
     lamps_of: Vec<Vec<(DVec3, u32)>>,
+    /// The size of each model's lamps, metres.
+    lamp_sizes: Vec<f32>,
     /// The lamps where they are now.
     lamps: Vec<Star>,
 }
@@ -489,8 +616,17 @@ impl Air {
                 };
                 (vec![flight], vec![lamps])
             }
+            Craft::City => (Vec::new(), Vec::new()),
         };
         let mut lamps_of = lamps_of;
+        let mut lamp_sizes = vec![NAV_LAMP; lamps_of.len()];
+        let skyline = (craft == Craft::City).then(|| {
+            for (lamps, size) in skyline::lamps() {
+                lamps_of.push(lamps);
+                lamp_sizes.push(size);
+            }
+            skyline::Skyline::new(road, centre, reach, seed)
+        });
         let albatross = (craft == Craft::Balloon).then(|| {
             let lanterns = albatross::model(0).1;
             lamps_of.extend(
@@ -498,12 +634,15 @@ impl Air {
             );
             albatross::Albatross::new(road, seed)
         });
+        lamp_sizes.resize(lamps_of.len(), NAV_LAMP);
         let mut air = Air {
             craft,
             flights,
             albatross,
+            skyline,
             time: 0.0,
             lamps_of,
+            lamp_sizes,
             lamps: Vec::new(),
         };
         air.place_lamps();
@@ -526,12 +665,20 @@ impl Air {
         lamps.clear();
         for (model, pose) in self.poses() {
             let m = crate::camera::car_model(&pose);
+            let size = self.lamp_sizes.get(model).copied().unwrap_or(NAV_LAMP);
+            let beacon = self.time.fract() < BEACON_ON;
+            let phase = self.time.rem_euclid(STROBE_CYCLE);
+            let strobe = STROBE_FLASHES
+                .iter()
+                .any(|&s| (s..s + STROBE_ON).contains(&phase));
             if let Some(own) = self.lamps_of.get(model) {
-                lamps.extend(own.iter().map(|&(p, c)| {
+                lamps.extend(own.iter().filter_map(|&(p, c)| {
                     let at = m.transform_point3(p);
                     match c {
-                        HANGING => Star::lantern(at, LANTERN),
-                        c => Star::lamp(at, NAV_LAMP, c),
+                        HANGING => Some(Star::lantern(at, LANTERN)),
+                        BEACON => beacon.then(|| Star::lamp(at, size, 1)),
+                        STROBE => strobe.then(|| Star::lamp(at, size * 1.4, 0)),
+                        c => Some(Star::lamp(at, size, c)),
                     }
                 }));
             }
@@ -591,6 +738,17 @@ impl Air {
                 };
                 (BALLOONS + frame, pose)
             }))
+            .chain(self.skyline.iter().flat_map(|sky| {
+                sky.places(self.time).into_iter().map(|p| {
+                    let pose = Pose {
+                        height: p.height,
+                        roll: p.roll,
+                        climb: p.climb,
+                        ..Pose::new(p.at, p.heading)
+                    };
+                    (p.model, pose)
+                })
+            }))
             .collect()
     }
 }
@@ -608,7 +766,7 @@ mod tests {
         assert_eq!(craft(&level("TrainTracks")), Some(Craft::Balloon));
         assert_eq!(craft(&level("Overpass")), Some(Craft::Dirigible));
         assert_eq!(craft(&level("CliffsideBeach")), Some(Craft::Dirigible));
-        assert_eq!(craft(&level("City")), None);
+        assert_eq!(craft(&level("City")), Some(Craft::City));
         assert_eq!(craft(&level("IndustrialZone")), None);
     }
 

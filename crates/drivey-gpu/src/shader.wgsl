@@ -58,6 +58,8 @@ struct VertexOut {
     @location(6) lamp: f32,
     // A balloon's gore colour: its number + 1 (blink 240 to 247), else 0.
     @location(7) stripe: f32,
+    // A City tower's window (blink 238): its world position, w 1; else 0.
+    @location(8) window: vec4<f32>,
 };
 
 // Road paint: off-white and the centre line's yellow, mixed with the
@@ -100,6 +102,12 @@ fn vs_main(v: VertexIn) -> VertexOut {
         // The Albatross's porthole: brass (stripe colour 2) by day, lit
         // like a coach window (lamp 3, below) after sunset.
         out.stripe = 3.0;
+    } else if light >= 222.0 && light < 238.0 {
+        // A billboard's colour (drivey_core::billboard): 21 and up.
+        out.stripe = light - 201.0;
+    } else if light == 238.0 {
+        // A City tower's window: static, so its position is the world's.
+        out.window = vec4<f32>(v.position, 1.0);
     } else if light > 0.0 && light < 250.0 {
         // The cockpit's triangle lights (see drivey_core::cockpit), a slow
         // kaleidoscope: each runs its own 40 s cycle from its own offset:
@@ -382,6 +390,71 @@ fn fs_star(in: StarOut) -> @location(0) vec4<f32> {
     return vec4<f32>(mix(color, u.background.rgb, u.params.z), in.alpha * cover);
 }
 
+// Billboards' colours (drivey_core::billboard), and how bright their
+// lamps make them after sunset.
+const BOARD_LIT: f32 = 0.9;
+// How much of a billboard's own colour shows by day, the rest being the
+// scene's shade: muted by day, bright only when lit.
+const BOARD_DAY: f32 = 0.4;
+// The clock's LED colour (billboard's ORANGE), shown in full by day.
+const BOARD_LED: u32 = 6u;
+fn board_colour(k: u32) -> vec3<f32> {
+    switch k {
+        case 0u: { return vec3<f32>(0.96, 0.95, 0.9); }
+        case 1u: { return vec3<f32>(0.9, 0.16, 0.12); }
+        case 2u: { return vec3<f32>(0.98, 0.82, 0.18); }
+        case 3u: { return vec3<f32>(0.18, 0.36, 0.85); }
+        case 4u: { return vec3<f32>(0.2, 0.8, 0.3); }
+        case 5u: { return vec3<f32>(0.0, 0.42, 0.26); }
+        case 6u: { return vec3<f32>(1.0, 0.55, 0.12); }
+        case 7u: { return vec3<f32>(0.2, 0.1, 0.04); }
+        case 8u: { return vec3<f32>(0.2, 0.8, 0.88); }
+        case 9u: { return vec3<f32>(0.04, 0.04, 0.06); }
+        case 10u: { return vec3<f32>(0.85, 0.2, 0.75); }
+        case 11u: { return vec3<f32>(0.55, 0.55, 0.58); }
+        case 12u: { return vec3<f32>(0.52, 0.22, 0.92); }
+        case 13u: { return vec3<f32>(0.05, 0.3, 0.1); }
+        case 14u: { return vec3<f32>(0.72, 1.0, 0.78); }
+        default: { return vec3<f32>(1.0, 0.32, 0.48); }
+    }
+}
+
+// The City's windows (drivey_core::city): each its own cell of a world
+// grid, so a window's cell picks when it lights.  Only windows that light
+// at night are built.
+const WINDOW_CELL: vec3<f32> = vec3<f32>(3.0, 3.0, 1.75);
+// The towers' grid, metres: a tower's floor shares one tone.
+const TOWER_GRID: f32 = 90.0;
+const ROOM_WARM: vec3<f32> = vec3<f32>(1.0, 0.8, 0.5);
+const ROOM_COOL: vec3<f32> = vec3<f32>(0.78, 0.88, 1.0);
+
+// Four numbers in 0..1 from a cell of `size` (PCG-style integer hash).
+fn cell_hash(p: vec3<f32>, size: vec3<f32>) -> vec4<f32> {
+    let c = vec3<i32>(floor(p / size));
+    var v = vec4<u32>(bitcast<vec3<u32>>(c), 0x9E37u);
+    v = v * 1664525u + 1013904223u;
+    v.x += v.y * v.w; v.y += v.z * v.x; v.z += v.x * v.y; v.w += v.y * v.z;
+    v = v ^ (v >> vec4<u32>(16u));
+    v.x += v.y * v.w; v.y += v.z * v.x; v.z += v.x * v.y; v.w += v.y * v.z;
+    return vec4<f32>(v >> vec4<u32>(8u)) / 16777216.0;
+}
+
+// 1 if the window at `p` is lit now, else 0: windows light one by one as
+// dusk deepens (the after-sunset fade, resolution.z, passing each one's
+// own threshold) and then stay lit.
+fn city_window_lit(p: vec3<f32>) -> f32 {
+    let h = cell_hash(p, WINDOW_CELL);
+    return select(0.0, 1.0, u.resolution.z > 0.05 + 0.9 * h.x);
+}
+
+// A lit window's colour: mostly cool office light, a floor of a tower
+// sharing its tone, each window a little brighter or dimmer.
+fn city_window(p: vec3<f32>) -> vec3<f32> {
+    let floor_tone = cell_hash(p, vec3<f32>(TOWER_GRID, TOWER_GRID, WINDOW_CELL.z));
+    let tone = select(ROOM_COOL, ROOM_WARM, floor_tone.x > 0.75);
+    return tone * (0.8 + 0.2 * cell_hash(p, WINDOW_CELL).y);
+}
+
 fn rand(uv: vec2<f32>, t: f32) -> f32 {
     let a = 12.9898;
     let b = 78.233;
@@ -436,7 +509,16 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
             color = mix(off, color, u.resolution.z);
         }
     }
-    if in.stripe > 0.5 && u.paint.y > 0.5 {
+    if in.stripe > 20.5 && u.paint.y > 0.5 {
+        // A billboard's picture: its own colour in the Cartoon look, faded
+        // into the scene's shade by day and lit by its lamps after sunset.
+        // The clock's orange segments (colour 6) shine by day too.
+        let k = u32(in.stripe - 20.5);
+        let paint = board_colour(k);
+        let shown = select(BOARD_DAY, 1.0, k == BOARD_LED);
+        let day = mix(color, paint * u.light_tint.rgb, shown);
+        color = mix(day, paint * BOARD_LIT, u.resolution.z);
+    } else if in.stripe > 0.5 && u.paint.y > 0.5 {
         // A balloon's gore or the Albatross's paint: its own colour in the
         // Cartoon look, lit by the sky's light (warm at sunset, dim at
         // night).
@@ -446,6 +528,9 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         // A train's window (3) or headlamp (4), or a porthole: its own
         // shade (or paint) by day, lit after sunset.
         color = mix(color, select(BULB_WARM, LAMP_WHITE, in.lamp > 3.5), u.resolution.z);
+    }
+    if in.window.w > 0.5 && u.paint.y > 0.5 {
+        color = mix(color, city_window(in.window.xyz), u.resolution.z * city_window_lit(in.window.xyz));
     }
     color = mix(color, FLASH_COLOR, in.flash);
     if in.paint != 0.0 {

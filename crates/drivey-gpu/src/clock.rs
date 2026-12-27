@@ -54,6 +54,14 @@ pub fn festive_now() -> bool {
     drivey_core::weather::festive(month, day)
 }
 
+/// Minutes past local midnight now, for the City's clocks.
+pub fn local_minutes() -> u32 {
+    let offset = env("DRIVEY_UTC_OFFSET")
+        .and_then(|o| o.parse::<f64>().ok())
+        .unwrap_or_else(utc_offset_hours);
+    (((now_unix() + offset * 3600.0) / 60.0).floor() as i64).rem_euclid(24 * 60) as u32
+}
+
 /// The place, worked out once: the city of the tz name, else of Windows'
 /// own zone name, else the UTC offset's meridian on the equator.
 fn place() -> &'static (f64, f64) {

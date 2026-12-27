@@ -7,8 +7,7 @@ use std::f64::consts::{PI, TAU};
 
 use glam::{DVec2, DVec3};
 
-use crate::coast::BEAM_BLINK;
-use crate::mesh::{MeshData, Vertex};
+use crate::mesh::MeshData;
 use crate::road::Road;
 use crate::shapes::{Mesh, range};
 use crate::train::WINDOW_BLINK;
@@ -259,39 +258,14 @@ pub(super) fn model(frame: usize) -> (MeshData, Vec<DVec3>) {
 /// square in section, widening and fading out: shown only after sunset,
 /// in the Cartoon look, like the lighthouse's beam.
 pub(super) fn searchlight() -> MeshData {
-    let mut data = MeshData::default();
-    let lamp = DVec3::new(0.0, LENGTH / 2.0 + 0.5, -LENGTH * 0.07 * 0.3);
-    let dir = DVec3::new(0.0, SEARCH_DIP.cos(), -SEARCH_DIP.sin());
-    let up = DVec3::X.cross(dir).normalize();
-    let vertex = |p: DVec3, alpha: f32| Vertex {
-        pos: [p.x as f32, p.y as f32, p.z as f32],
-        shade: 1.0,
-        alpha,
-        fade: 0.0,
-        bulge: 0.0,
-        blink: BEAM_BLINK,
-        id: 0,
-    };
-    let corner = |r: f64, k: usize| {
-        let w = SEARCH_NEAR + (SEARCH_FAR - SEARCH_NEAR) * r / SEARCH_LENGTH;
-        let (x, z) = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)][k];
-        lamp + dir * r + (DVec3::X * x + up * z) * w
-    };
-    let stops = [
-        (0.0, SEARCH_ALPHA.0),
-        (SEARCH_KNEE * SEARCH_LENGTH, SEARCH_ALPHA.1),
-        (SEARCH_LENGTH, 0.0),
-    ];
-    for pair in stops.windows(2) {
-        let ((r0, a0), (r1, a1)) = (pair[0], pair[1]);
-        for k in 0..4 {
-            let j = (k + 1) % 4;
-            let (a, b) = (vertex(corner(r0, k), a0), vertex(corner(r0, j), a0));
-            let (c, d) = (vertex(corner(r1, j), a1), vertex(corner(r1, k), a1));
-            data.vertices.extend([a, b, c, a, c, d]);
-        }
-    }
-    data
+    super::beam(&super::Beam {
+        lamp: DVec3::new(0.0, LENGTH / 2.0 + 0.5, -LENGTH * 0.07 * 0.3),
+        dip: SEARCH_DIP,
+        length: SEARCH_LENGTH,
+        width: (SEARCH_NEAR, SEARCH_FAR),
+        alpha: SEARCH_ALPHA,
+        knee: SEARCH_KNEE,
+    })
 }
 
 /// A flat five-pointed star of `radius` about `centre`, upright in the
@@ -361,10 +335,8 @@ fn propeller(m: &mut Mesh, hub: DVec3, radius: f64, angle: f64) {
 /// beside the railway, the other way from the viewer.
 #[derive(Debug, Clone)]
 pub(super) struct Albatross {
-    /// Its way round the loop, closed, at about `WAY_STEP` spacing, with
-    /// the distance along it to each point (the last the whole way round).
-    way: Vec<DVec2>,
-    lengths: Vec<f64>,
+    /// Its way round the loop.
+    way: super::Way,
     speed: f64,
     /// Where on its way it is at time 0, metres.
     start: f64,
@@ -398,43 +370,19 @@ impl Albatross {
                 road.point(t) + road.normal(t) * keep * offset
             })
             .collect();
-        // A moving average round the loop, twice, smooths the bends.
-        let w = ((SMOOTH / WAY_STEP) as usize).max(1);
-        let smooth = |pts: &[DVec2]| -> Vec<DVec2> {
-            (0..n)
-                .map(|i| {
-                    let sum: DVec2 = (0..=2 * w).map(|k| pts[(i + n + k - w) % n]).sum();
-                    sum / (2 * w + 1) as f64
-                })
-                .collect()
-        };
-        let way = smooth(&smooth(&raw));
-        let mut lengths = Vec::with_capacity(n + 1);
-        lengths.push(0.0);
-        for i in 0..n {
-            let last = lengths[i];
-            lengths.push(last + way[i].distance(way[(i + 1) % n]));
-        }
-        let total = lengths[n];
+        let way = super::Way::new(&raw, ((SMOOTH / WAY_STEP) as usize).max(1));
+        let total = way.length();
         Albatross {
             way,
-            lengths,
             speed: range(&mut rng, SPEED),
             start: rng.f64() * total,
             phase: rng.f64() * TAU,
         }
     }
 
-    /// Where it is `s` metres round its way (any real; wraps), and its
-    /// heading flying backwards round it.
+    /// Where it is `s` metres round its way, heading backwards round it.
     fn place(&self, s: f64) -> (DVec2, f64) {
-        let n = self.way.len();
-        let s = s.rem_euclid(self.lengths[n]);
-        let i = self.lengths.partition_point(|&l| l <= s).clamp(1, n) - 1;
-        let (a, b) = (self.way[i], self.way[(i + 1) % n]);
-        let k = ((s - self.lengths[i]) / (self.lengths[i + 1] - self.lengths[i]).max(1e-9))
-            .clamp(0.0, 1.0);
-        (a.lerp(b, k), (a - b).to_angle())
+        self.way.place(s)
     }
 
     /// Where it is at `time` (position, heading, height, bank) and which
@@ -542,7 +490,11 @@ mod tests {
     fn its_searchlight_shines_forward_and_down_and_fades() {
         let beam = searchlight();
         assert!(!beam.vertices.is_empty());
-        assert!(beam.vertices.iter().all(|v| v.blink == BEAM_BLINK));
+        assert!(
+            beam.vertices
+                .iter()
+                .all(|v| v.blink == crate::coast::BEAM_BLINK)
+        );
         for v in &beam.vertices {
             // Never within 5 m of the ground at the lowest flying height
             // (less its 2 m bob).
