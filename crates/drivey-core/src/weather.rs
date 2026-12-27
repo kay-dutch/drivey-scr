@@ -138,6 +138,10 @@ impl CloudLook {
     }
 }
 
+/// A bolt's glow: how wide, metres, and how strong at its middle.
+const BOLT_GLOW: f32 = 30.0;
+const BOLT_GLOW_ALPHA: f32 = 0.45;
+
 /// Height of the lowest clouds, metres: where lightning starts.
 const CLOUD_BASE: f64 = 200.0;
 
@@ -732,18 +736,22 @@ impl Weather {
         if let Some((flash, seed)) = strike
             && flash > 0.12
         {
-            // A dark outline under a bright core, so the bolt reads on a
-            // dark sky and a white one alike.
+            // A soft glow round a near-white core, fading out across its
+            // width: light, never outlined.
             let alpha = (flash * 1.5).min(1.0) as f32;
             let segments = bolt(seed, eye.truncate(), heading, CLOUD_BASE);
-            for (size, shade, min_pixels) in [(10.0, 0.05, 5.0), (4.0, 1.0, 2.0)] {
-                self.streaks.extend(segments.iter().map(|&(a, b)| {
-                    Streak::line(
+            for (size, shade, glow, min_pixels, soft) in [
+                (BOLT_GLOW, 1.5, BOLT_GLOW_ALPHA, 12.0, 1.0),
+                (4.0, 1.9, 1.0, 2.0, 0.0),
+            ] {
+                self.streaks.extend(segments.iter().map(|&(a, b)| Streak {
+                    soft,
+                    ..Streak::line(
                         a.as_vec3().to_array(),
                         b.as_vec3().to_array(),
                         size,
                         shade,
-                        alpha,
+                        alpha * glow,
                         min_pixels,
                     )
                 }));

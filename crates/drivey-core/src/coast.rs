@@ -871,6 +871,16 @@ const DETOUR: f64 = 250.0;
 /// How long the beam takes to turn once, seconds.
 const BEAM_TURN: f64 = 14.0;
 
+/// How many of the coast's boats go up and down a stretch along the
+/// shore, coming about at each end: how far out, how long a stretch, how
+/// far either side of it, how fast (metres a second), so that one comes
+/// about every minute or two.
+const TACKERS: usize = 2;
+const TACK_OFF: (f64, f64) = (180.0, 320.0);
+const TACK_SPAN: (f64, f64) = (100.0, 200.0);
+const TACK_SIDE: (f64, f64) = (12.0, 25.0);
+const TACK_SPEED: (f64, f64) = (1.6, 2.4);
+
 /// How far a river's boats keep from the level's road (its centre line),
 /// so that no mast passes under a bridge.
 const BRIDGE_CLEAR: f64 = 45.0;
@@ -900,6 +910,38 @@ enum Course {
         start: f64,
         dir: f64,
     },
+    /// Up and down a straight stretch out at sea `span` metres long from
+    /// `origin` along `along`, `side` metres either side of it, turning at
+    /// each end (so the boat comes about and its sails swing across);
+    /// `start` metres round, `dir` +1 along its right side first.
+    Tack {
+        origin: DVec2,
+        along: DVec2,
+        span: f64,
+        side: f64,
+        start: f64,
+        dir: f64,
+    },
+}
+
+/// Where a boat `q` metres round a stretch `span` long and `side` either
+/// side of it is: metres along the stretch and across it (+ to the
+/// left).  Up the right side, round the far end, back down the left side,
+/// round the near end.
+fn round_stretch(q: f64, span: f64, side: f64) -> (f64, f64) {
+    let turn = PI * side;
+    let q = q.rem_euclid(2.0 * (span + turn));
+    if q < span {
+        (q, -side)
+    } else if q < span + turn {
+        let a = (q - span) / side;
+        (span + side * a.sin(), -side * a.cos())
+    } else if q < 2.0 * span + turn {
+        (span - (q - span - turn), side)
+    } else {
+        let a = (q - 2.0 * span - turn) / side;
+        (-side * a.sin(), side * a.cos())
+    }
 }
 
 /// A yacht on its course, heeled by the wind, rocking a little.
@@ -971,16 +1013,62 @@ impl Sea {
             .map(|p| p.distance(centre))
             .fold(0.0, f64::max);
         let mut boats: Vec<Boat> = Vec::new();
-        let mut radii: Vec<f64> = Vec::new();
+        // The distances from the centre each boat's course spans.
+        let mut bands: Vec<(f64, f64)> = Vec::new();
+        let clear = |bands: &[(f64, f64)], lo: f64, hi: f64| {
+            bands
+                .iter()
+                .all(|&(a, b)| hi + BOAT_GAP < a || b + BOAT_GAP < lo)
+        };
         let mut tries = 0;
-        while boats.len() < BOATS && tries < 1000 {
+        // A few go up and down a stretch along the shore, coming about at
+        // each end; the rest sail on round the coast.
+        while boats.len() < TACKERS && tries < 1000 {
+            tries += 1;
+            let radius = reach + range(&mut rng, TACK_OFF);
+            let (span, side) = (range(&mut rng, TACK_SPAN), range(&mut rng, TACK_SIDE));
+            let at = DVec2::from_angle(rng.f64() * TAU);
+            let along = at.perp();
+            let origin = centre + at * radius - along * (span / 2.0);
+            let points: Vec<DVec2> = (0..64)
+                .map(|k| {
+                    let (s, off) =
+                        round_stretch(f64::from(k) / 64.0 * 2.0 * (span + PI * side), span, side);
+                    origin + along * s + along.perp() * off
+                })
+                .collect();
+            let far = |p: &DVec2| p.distance(centre);
+            let lo = points.iter().map(far).fold(f64::MAX, f64::min);
+            let hi = points.iter().map(far).fold(0.0, f64::max);
+            let headland = points
+                .iter()
+                .all(|p| p.distance(lamp) > HEADLAND_CLEAR + 20.0);
+            if !headland || !clear(&bands, lo, hi) {
+                continue;
+            }
+            bands.push((lo, hi));
+            let dir = if rng.bool() { 1.0 } else { -1.0 };
+            let start = rng.f64() * 2.0 * (span + PI * side);
+            let course = Course::Tack {
+                origin,
+                along,
+                span,
+                side,
+                start,
+                dir,
+            };
+            let mut boat = Boat::new(&mut rng, boats.len(), course);
+            boat.speed = range(&mut rng, TACK_SPEED);
+            boats.push(boat);
+        }
+        while boats.len() < BOATS && tries < 2000 {
             tries += 1;
             let off = BOAT_OFF.0 + (BOAT_OFF.1 - BOAT_OFF.0) * rng.f64().powf(1.3);
             let radius = reach + off;
-            if radii.iter().any(|r| (r - radius).abs() < BOAT_GAP) {
+            if !clear(&bands, radius, radius) {
                 continue;
             }
-            radii.push(radius);
+            bands.push((radius, radius));
             let course = Course::Circle {
                 radius,
                 start: rng.f64() * TAU,
@@ -1172,22 +1260,20 @@ impl Sea {
                 let Some(river) = &self.river else {
                     return DVec2::ZERO;
                 };
-                let round = 2.0 * span + PI * side * 2.0;
-                let q = (start + dir * boat.speed * time).rem_euclid(round);
-                let turn = PI * side;
-                let (s, off) = if q < span {
-                    (from + q, -side)
-                } else if q < span + turn {
-                    let a = (q - span) / side;
-                    (from + span + side * a.sin(), -side * a.cos())
-                } else if q < 2.0 * span + turn {
-                    (from + span - (q - span - turn), side)
-                } else {
-                    let a = (q - 2.0 * span - turn) / side;
-                    (from - side * a.sin(), side * a.cos())
-                };
-                let u = (s / river.length()).rem_euclid(1.0);
+                let (s, off) = round_stretch(start + dir * boat.speed * time, span, side);
+                let u = ((from + s) / river.length()).rem_euclid(1.0);
                 river.point(u) + river.normal(u) * off
+            }
+            Course::Tack {
+                origin,
+                along,
+                span,
+                side,
+                start,
+                dir,
+            } => {
+                let (s, off) = round_stretch(start + dir * boat.speed * time, span, side);
+                origin + along * s + along.perp() * off
             }
         }
     }
@@ -1355,13 +1441,56 @@ mod tests {
                     assert!(pose.roll.abs() < 16.0_f64.to_radians());
                 }
             }
-            // They move at their speed.
-            for ((_, a), (_, b)) in start.iter().zip(sea.poses()).take(BOATS) {
+            // Those sailing round the coast move on at their speed.
+            for ((_, a), (_, b)) in start.iter().zip(sea.poses()).take(BOATS).skip(TACKERS) {
                 assert!(a.position.distance(b.position) > 10.0);
             }
             // The beam turns once every BEAM_TURN seconds.
             let turned = sea.poses()[BOATS].1.angle - start[BOATS].1.angle;
             assert!((turned - TAU * 1200.0 / BEAM_TURN).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn some_coast_yachts_come_about_every_minute_or_two() {
+        let level = level();
+        for seed in [1, 2, 7] {
+            let models = level.model(seed).unwrap();
+            let mut sea = Sea::new(models.main_road(), seed);
+            let tackers = sea
+                .boats
+                .iter()
+                .filter(|b| matches!(b.course, Course::Tack { .. }))
+                .count();
+            assert_eq!(tackers, TACKERS, "seed {seed}");
+            // Over ten minutes each one turns round and its sails swing
+            // across at least twice.
+            let mut swaps = [0; TACKERS];
+            let mut last: Vec<usize> = sea.poses().iter().take(TACKERS).map(|p| p.0).collect();
+            let mut headings: Vec<Vec<f64>> = vec![Vec::new(); TACKERS];
+            for _ in 0..600 {
+                sea.step(1.0);
+                for (k, (m, pose)) in sea.poses().into_iter().take(TACKERS).enumerate() {
+                    if m != last[k] {
+                        swaps[k] += 1;
+                        last[k] = m;
+                    }
+                    headings[k].push(pose.angle);
+                    assert_eq!(m % YACHTS, k, "the same yacht");
+                }
+            }
+            for (k, h) in headings.iter().enumerate() {
+                let (a, b) = (h[0], h[h.len() / 2]);
+                let spread = h
+                    .iter()
+                    .map(|x| DVec2::from_angle(*x))
+                    .fold(f64::MAX, |m, v| m.min(v.dot(DVec2::from_angle(a))));
+                assert!(
+                    spread < -0.9,
+                    "seed {seed} boat {k}: turns round ({a}, {b})"
+                );
+                assert!(swaps[k] >= 2, "seed {seed} boat {k}: {} swaps", swaps[k]);
+            }
         }
     }
 
