@@ -64,11 +64,11 @@ Nine levels, all from the original except the last:
 | **The Industrial Zone** | Orange sky, wires, lamps, an overpass. The showcase, and the default. |
 | **The Deep Dark Night** | The first Drivey level: black, a grey road and nothing else. |
 | **The Tunnel** | A green tube with a line of lights overhead. |
-| **The City** | A blue highway between dark towers, under clouds. |
+| **The City** | A blue highway between dark towers and streets of low-rise blocks, under clouds; windows and shopfronts light up at dusk, billboards line the road, and a helicopter and airliners cross the sky. |
 | **Central Systems Matrix** | A black plain, a magenta horizon, signs. |
-| **A Cliffside Beach** | A teal coast road under the cliffs, with white-sailed yachts drifting far out; a striped lighthouse on a headland sweeps its beam at night. |
-| **The Indian Pacific** | Rails across a rust-red desert under a pale sky, past buttes and mesas, saguaros, a telegraph line and a small frontier town; the one level in daylight. Now and then a steam train passes the other way. |
-| **Overpass** | Ramps, bridges and guard rails under a green sky, with yachts sailing the river below. |
+| **A Cliffside Beach** | A teal coast road under the cliffs, with white-sailed yachts drifting far out and bright hot-air balloons overhead; a striped lighthouse on a headland sweeps its beam at night. |
+| **The Indian Pacific** | Rails across a rust-red desert under a pale sky, past buttes and mesas, saguaros, a telegraph line and a small frontier town; the one level in daylight. Now and then a steam train passes the other way, 19th-century balloons drift overhead, and Robur's flying ship sometimes keeps pace beside the line. |
+| **Overpass** | Concrete ramps, bridges and guard rails under a green sky, with yachts sailing the river below and hot-air balloons above. |
 | **The Star Gate** | New here: a wormhole after the film, two ribbons of cloud above and below and a starfield around. |
 
 Eight other cars share the road by default, some of them coming the other
