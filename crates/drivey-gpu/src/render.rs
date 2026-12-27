@@ -412,6 +412,9 @@ pub struct Frame<'a> {
     pub weather: Option<&'a Weather>,
     /// Steam from a train's chimney (silhouette looks only).
     pub smoke: &'a [Streak],
+    /// Lights that move with what carries them (boats' navigation lamps
+    /// and holiday bulbs; silhouette looks only).
+    pub lamps: &'a [drivey_core::Star],
 }
 
 /// The car's model matrix: at its position, heading `angle` (the model
@@ -428,9 +431,16 @@ pub struct Scene {
     /// The holiday lights, likewise.
     lights: Option<(wgpu::Buffer, u32)>,
     opaque: Option<GpuMesh>,
+    /// Rock in the level's own colour (see [`Part::Rock`]).
+    rock: Option<GpuMesh>,
+    /// A river's surface (see [`Part::Water`]).
+    water: Option<GpuMesh>,
     transparent: Option<GpuMesh>,
     clouds: Option<GpuMesh>,
     sky: Option<GpuMesh>,
+    /// The sky the Cartoon look draws on every open-sky level
+    /// ([`CARTOON_SKY`](drivey_core::mesh::CARTOON_SKY)).
+    cartoon_sky: Option<GpuMesh>,
     cars: Vec<CarGpu>,
     dashboard: Vec<Option<GpuMesh>>,
     /// The starship console, on levels that have one instead of the car
@@ -448,6 +458,9 @@ pub struct Scene {
     /// Whether the land keeps the level's own colour in the Cartoon look,
     /// lit by the time of day, while the sky takes the sky's colours.
     own_land: bool,
+    /// Whether the ground is the sea (the coast road), which the Cartoon
+    /// look colours as water rather than as land.
+    sea: bool,
 }
 
 impl Scene {
@@ -485,10 +498,21 @@ impl Scene {
             opaque: GpuMesh::upload(device, "opaque", &models.opaque, None),
             transparent: GpuMesh::upload(device, "transparent", &models.transparent, None),
             clouds: GpuMesh::upload(device, "clouds", &models.clouds, None),
+            rock: GpuMesh::upload(device, "rock", &models.rock, None),
+            water: GpuMesh::upload(device, "water", &models.water, None),
             sky: GpuMesh::upload(
                 device,
                 "sky",
                 &sky_dome(level.sky_low, level.sky_high),
+                None,
+            ),
+            cartoon_sky: GpuMesh::upload(
+                device,
+                "cartoon sky",
+                &sky_dome(
+                    drivey_core::mesh::CARTOON_SKY.0,
+                    drivey_core::mesh::CARTOON_SKY.1,
+                ),
                 None,
             ),
             cars: (CAR_ID..)
@@ -515,7 +539,8 @@ impl Scene {
             background: tints.blend(level.ground),
             ground: level.ground,
             open_sky: drivey_core::weather::suits(level),
-            own_land: drivey_core::west::runs_on(level),
+            own_land: drivey_core::west::runs_on(level) || level.name == "Overpass",
+            sea: drivey_core::coast::runs_on(level),
             tints,
         }
     }
@@ -666,6 +691,10 @@ struct Offsets {
     sky: u32,
     /// World space in the sky's palette: clouds and the night sky.
     clouds: u32,
+    /// World space in the rock's palette.
+    rock: u32,
+    /// World space in the water's palette.
+    water: u32,
     cars: Vec<u32>,
     dashboard: Vec<u32>,
     cockpit: Option<u32>,
@@ -736,6 +765,8 @@ pub struct Renderer {
     weather_streaks: InstanceBuffer,
     weather_stars: InstanceBuffer,
     smoke: InstanceBuffer,
+    /// Moving lamps, as stars.
+    lamps: InstanceBuffer,
     /// The blueprint look: pieces drawn as flat ids, stars too, the
     /// see-through ones apart, then outlined onto the target.
     id_pipeline: wgpu::RenderPipeline,
@@ -1068,6 +1099,7 @@ impl Renderer {
             weather_streaks: InstanceBuffer::new("rain and snow"),
             weather_stars: InstanceBuffer::new("night sky"),
             smoke: InstanceBuffer::new("steam"),
+            lamps: InstanceBuffer::new("moving lamps"),
             id_pipeline,
             glass_id_pipeline,
             star_id_pipeline,
@@ -1188,10 +1220,14 @@ impl Renderer {
             frame,
         );
         let clouds = self.uniforms_in(matrix, sky_palette, scene, frame);
+        let rock = self.uniforms_in(matrix, palette(scene, frame, Part::Rock), scene, frame);
+        let water = self.uniforms_in(matrix, palette(scene, frame, Part::Water), scene, frame);
         self.uniforms.staging.clear();
         let world = self.uniforms.push(&world);
         let sky = self.uniforms.push(&sky);
         let clouds = self.uniforms.push(&clouds);
+        let rock = self.uniforms.push(&rock);
+        let water = self.uniforms.push(&water);
         let cars = frame
             .cars
             .iter()
@@ -1225,6 +1261,8 @@ impl Renderer {
             world,
             sky,
             clouds,
+            rock,
+            water,
             cars,
             dashboard,
             cockpit,
@@ -1245,6 +1283,12 @@ impl Renderer {
             frame.smoke
         };
         self.smoke.write(&gpu.device, &gpu.queue, smoke);
+        let lamps = if outlined(frame.look) {
+            &[]
+        } else {
+            frame.lamps
+        };
+        self.lamps.write(&gpu.device, &gpu.queue, lamps);
         match frame.look {
             Look::Normal | Look::Technicolor | Look::Cartoon => {
                 self.draw_normal(gpu, scene, frame, target, &at)
@@ -1306,9 +1350,16 @@ impl Renderer {
             };
             pass.set_pipeline(&self.opaque_pipeline);
             draw(&mut pass, &scene.opaque, at.world);
+            draw(&mut pass, &scene.rock, at.rock);
+            draw(&mut pass, &scene.water, at.water);
             // Drivey.js hides the sky only from the aerial and satellite
             // mounts, which a screensaver does not use.
-            draw(&mut pass, &scene.sky, at.sky);
+            let sky = if frame.look == Look::Cartoon && scene.open_sky {
+                &scene.cartoon_sky
+            } else {
+                &scene.sky
+            };
+            draw(&mut pass, sky, at.sky);
             draw(&mut pass, &scene.clouds, at.clouds);
             if let Some((buffer, count)) = self.weather_clouds.live() {
                 pass.set_pipeline(&self.cloud_pipeline);
@@ -1337,6 +1388,12 @@ impl Renderer {
                 pass.set_bind_group(0, &self.uniforms.bind_group, &[at.world]);
                 pass.set_vertex_buffer(0, buffer.slice(..));
                 pass.draw(0..6, 0..*count);
+            }
+            if let Some((buffer, count)) = self.lamps.live() {
+                pass.set_pipeline(&self.star_pipeline);
+                pass.set_bind_group(0, &self.uniforms.bind_group, &[at.world]);
+                pass.set_vertex_buffer(0, buffer.slice(..));
+                pass.draw(0..6, 0..count);
             }
             if let Some((buffer, count)) = self.weather_stars.live() {
                 pass.set_pipeline(&self.star_pipeline);
@@ -1410,6 +1467,8 @@ impl Renderer {
             let mut pass = id_pass(&mut encoder, "solid ids", &ids.solid, &ids.depth, solid);
             pass.set_pipeline(&self.id_pipeline);
             draw(&mut pass, &scene.opaque, at.world);
+            draw(&mut pass, &scene.rock, at.world);
+            draw(&mut pass, &scene.water, at.world);
             draw(&mut pass, &scene.clouds, at.world);
             for (car, &offset) in frame.cars.iter().zip(&at.cars) {
                 if let Some(model) = scene.cars.get(car.model) {
@@ -1583,13 +1642,20 @@ fn day_light(sun: SunPos) -> ([f32; 3], [f32; 3]) {
 }
 
 /// Which part of the scene a palette colours: they differ only in the
-/// Cartoon look on levels that keep their own land colour.
+/// Cartoon look, on levels that keep their own land colour or have rock
+/// that does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Part {
     /// The ground and everything on it; also the clear colour.
     Land,
     /// The sky dome, clouds and the night sky.
     Sky,
+    /// Rock that keeps the level's own colour, lit by the time of day, in
+    /// the Cartoon look (the coast's cliff), whatever the rest takes.
+    Rock,
+    /// A river's surface: water's blues in the Cartoon look, the land's
+    /// palette otherwise.
+    Water,
 }
 
 /// The palette and background colour `part` of `frame` is drawn with: the
@@ -1600,8 +1666,18 @@ fn palette(scene: &Scene, frame: &Frame<'_>, part: Part) -> (Tints, [f32; 3]) {
     let (tints, background) = look_palette(scene, frame, part);
     match frame.weather {
         Some(w) if !outlined(frame.look) && (w.overcast > 0.0 || w.flash > 0.0) => {
-            let tints = weathered(tints, w.overcast, w.snowy, w.flash);
-            (tints, tints.blend(scene.ground))
+            let ground = if scene.sea && frame.look == Look::Cartoon {
+                // The water under the same clouds as everything else.
+                let water = Tints {
+                    dark: background,
+                    full: background,
+                    light: background,
+                };
+                weathered(water, w.overcast, w.snowy, w.flash).full
+            } else {
+                weathered(tints, w.overcast, w.snowy, w.flash).blend(scene.ground)
+            };
+            (weathered(tints, w.overcast, w.snowy, w.flash), ground)
         }
         _ => (tints, background),
     }
@@ -1705,6 +1781,37 @@ fn land_light(tint: [f32; 3], sky: [f32; 3], light: [f32; 3], elevation: f32) ->
     })
 }
 
+/// The sea's very dark blue at night.
+const SEA_NIGHT: [f32; 3] = [0.02, 0.03, 0.1];
+
+/// The sea's full tint in the Cartoon look: the midday sky's blue, only
+/// darker as the sky's `light` dims (never taking its sunset hues), going
+/// to [`SEA_NIGHT`] as the sun sinks to 12° below the horizon `elevation`.
+fn sea_colour(light: [f32; 3], elevation: f32) -> [f32; 3] {
+    let blue = sky_ramp(&SETTING, 90.0).0;
+    let bright = (0.3 * light[0] + 0.59 * light[1] + 0.11 * light[2]).min(1.0);
+    let t = (-elevation / 12.0).clamp(0.0, 1.0);
+    let night = t * t * (3.0 - 2.0 * t);
+    std::array::from_fn(|i| {
+        let lit = blue[i] * bright;
+        lit + (SEA_NIGHT[i] - lit) * night
+    })
+}
+
+/// Water's palette in the Cartoon look, its full tint [`sea_colour`]:
+/// deeper blue near (shade 0), paler toward the light far off (shade 1),
+/// all of it going dark at night.
+fn water_tints(light: [f32; 3], elevation: f32) -> Tints {
+    let full = sea_colour(light, elevation);
+    let t = (-elevation / 12.0).clamp(0.0, 1.0);
+    let day = 1.0 - t * t * (3.0 - 2.0 * t);
+    Tints {
+        dark: full.map(|c| c * 0.55),
+        full,
+        light: full.map(|c| c + (1.0 - c) * 0.35 * day),
+    }
+}
+
 /// The palette and background colour of `part` in `frame`'s look, before
 /// the weather.  The Cartoon look colours only roads under an open sky:
 /// the tunnel and the fantasy levels keep their own colours; where the
@@ -1713,17 +1820,30 @@ fn look_palette(scene: &Scene, frame: &Frame<'_>, part: Part) -> (Tints, [f32; 3
     if frame.look == Look::Cartoon && scene.open_sky {
         let sun = crate::clock::sun_now();
         let (sky, light) = day_light(sun);
-        let full = if scene.own_land && part == Part::Land {
+        let full = if (scene.own_land && part == Part::Land) || part == Part::Rock {
             land_light(scene.tints.full, sky, light, sun.elevation as f32)
         } else {
             sky
         };
-        let tints = Tints {
-            full,
-            light,
-            ..scene.tints
+        let tints = if part == Part::Water {
+            water_tints(light, sun.elevation as f32)
+        } else {
+            Tints {
+                full,
+                light,
+                ..scene.tints
+            }
         };
-        return (tints, tints.blend(scene.ground));
+        let background = if scene.sea && part == Part::Land {
+            Tints {
+                full: sea_colour(light, sun.elevation as f32),
+                ..tints
+            }
+            .blend(scene.ground)
+        } else {
+            tints.blend(scene.ground)
+        };
+        return (tints, background);
     }
     if frame.look != Look::Technicolor {
         return (scene.tints, scene.background);
@@ -1933,6 +2053,40 @@ mod rank_tests {
         let orange = [1.0, 0.5, 0.1];
         assert!(close(hue_turn(orange, 1.0), orange));
         assert!(!close(hue_turn(orange, 0.5), orange));
+    }
+
+    #[test]
+    fn the_sea_stays_blue_and_darkens_to_night() {
+        let mut last = f32::MAX;
+        for e in (-30..=60).rev() {
+            for hour_angle in [-90.0, 90.0] {
+                let (_, light) = day_light(SunPos {
+                    elevation: f64::from(e),
+                    hour_angle,
+                });
+                let sea = sea_colour(light, e as f32);
+                // Blue, never brown, whatever colour the sky turns; a
+                // river's shades too.
+                let river = water_tints(light, e as f32);
+                for c in [sea, river.dark, river.full, river.light] {
+                    assert!(c[2] >= c[1] && c[1] >= c[0], "{e} deg: {c:?}");
+                }
+                if hour_angle > 0.0 {
+                    let level = sea[2];
+                    assert!(level <= last + 1e-4, "{e} deg: brighter as the sun sinks");
+                    last = level;
+                }
+            }
+        }
+        let night = sea_colour(
+            day_light(SunPos {
+                elevation: -30.0,
+                hour_angle: 180.0,
+            })
+            .1,
+            -30.0,
+        );
+        assert!(night.iter().all(|&c| c < 0.15), "{night:?}");
     }
 
     #[test]

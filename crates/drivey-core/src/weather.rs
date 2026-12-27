@@ -95,6 +95,19 @@ pub struct CloudLook {
 }
 
 impl CloudLook {
+    /// For a level whose sky is `sky_low` at the horizon and `sky_high`
+    /// overhead and which has `own` clouds' shades (dark and light): see
+    /// [`CloudLook::of`].
+    fn for_sky(sky_low: f64, sky_high: f64, own: impl Fn(bool) -> Option<f64>) -> CloudLook {
+        // The sky's shade a little above the horizon, as the sky dome
+        // blends it (by the sine of the height).
+        let low_sky = sky_low + (sky_high - sky_low) * 0.2;
+        CloudLook {
+            shade: own(true).unwrap_or((0.47 * low_sky).clamp(0.0, 0.4)),
+            day_shade: own(false).unwrap_or(if low_sky < 0.85 { 0.95 } else { 0.7 }),
+        }
+    }
+
     /// For `level`: its own clouds' shade when they are dark (the City's),
     /// otherwise a bit under half its sky's shade 12° above the horizon,
     /// where the clouds mostly show, and at most 0.4 (0.25 on the
@@ -111,13 +124,17 @@ impl CloudLook {
                 _ => None,
             })
         };
-        // The sky's shade a little above the horizon, as the sky dome
-        // blends it (by the sine of the height).
-        let low_sky = level.sky_low + (level.sky_high - level.sky_low) * 0.2;
-        CloudLook {
-            shade: own(true).unwrap_or((0.47 * low_sky).clamp(0.0, 0.4)),
-            day_shade: own(false).unwrap_or(if low_sky < 0.85 { 0.95 } else { 0.7 }),
-        }
+        CloudLook::for_sky(level.sky_low, level.sky_high, own)
+    }
+}
+
+impl CloudLook {
+    /// The same on every level, for the Cartoon look, whose sky is
+    /// [`CARTOON_SKY`](crate::mesh::CARTOON_SKY) everywhere whatever the
+    /// level's own.
+    pub fn in_cartoon() -> CloudLook {
+        let (low, high) = crate::mesh::CARTOON_SKY;
+        CloudLook::for_sky(low, high, |_| None)
     }
 }
 
@@ -1065,6 +1082,19 @@ mod tests {
         assert_eq!(day("IndustrialZone"), 0.95);
         assert_eq!(day("City"), 0.95);
         assert_eq!(day("CliffsideBeach"), 0.7);
+        // The Cartoon look's sky is the Industrial Zone's on every level,
+        // and so are its clouds.
+        let level =
+            |name: &str| crate::Level::parse(crate::levels::builtin(name).unwrap().text).unwrap();
+        assert_eq!(
+            CloudLook::in_cartoon(),
+            CloudLook::of(&level("IndustrialZone"))
+        );
+        let industrial = level("IndustrialZone");
+        assert_eq!(
+            (industrial.sky_low, industrial.sky_high),
+            crate::mesh::CARTOON_SKY
+        );
     }
 
     #[test]

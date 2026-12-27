@@ -498,6 +498,7 @@ impl State {
             look: show.loaded.look,
             weather: show.loaded.weather.as_ref(),
             smoke: show.loaded.smoke(),
+            lamps: show.loaded.lamps(),
         };
         let rendered = match &mut self.output {
             Output::Layer(chain) => {

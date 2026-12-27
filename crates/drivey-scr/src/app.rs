@@ -753,6 +753,7 @@ impl App {
                     look: show.loaded.look,
                     weather: show.loaded.weather.as_ref(),
                     smoke: show.loaded.smoke(),
+                    lamps: show.loaded.lamps(),
                 };
                 screen.renderer.render(gpu, &show.scene, &frame, &target);
             }
@@ -826,6 +827,7 @@ impl App {
                 look: show.loaded.look,
                 weather: show.loaded.weather.as_ref(),
                 smoke: show.loaded.smoke(),
+                lamps: show.loaded.lamps(),
             };
             let result = render_to_rgba(gpu, &mut renderer, &show.scene, &frame)
                 .and_then(|rgba| drivey_gpu::write_png(std::path::Path::new(&path), &rgba, w, h));

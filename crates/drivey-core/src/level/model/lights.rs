@@ -11,7 +11,12 @@ use glam::{DVec2, DVec3};
 
 use super::Model;
 use crate::level::{Item, Level};
-use crate::mesh::{Star, StarKind};
+use crate::mesh::Star;
+
+/// The spacing and size of the bulbs strung along the lines a level's
+/// scenery made in code gives (the coast's cliff top).
+pub(super) const GARLAND_SPACING: f64 = 1.5;
+pub(super) const GARLAND_SIZE: f64 = 0.3;
 
 /// How an item's models are lit.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -57,11 +62,6 @@ fn treatment(level: &Level, item: &Item) -> Option<Treatment> {
             spacing: 1.0,
             size: 0.16,
             coloured: true,
-        },
-        ("A Cliffside Beach", "cliffs1" | "cliffs2") => Treatment::Top {
-            spacing: 1.5,
-            size: 0.3,
-            coloured: false,
         },
         ("The Deep Dark Night", "posts") => Treatment::Garland {
             spacing: 1.0,
@@ -240,20 +240,24 @@ impl Bulbs {
         } else {
             0
         };
-        // A per-bulb number for its twinkle, from where it is.
-        let seed = (p.x * 12.9898 + p.y * 78.233 + p.z * 37.719).sin() * 43_758.545;
-        self.stars.push(Star {
-            pos: [p.x as f32, p.y as f32, p.z as f32],
-            size: size as f32,
-            shade: 1.0,
-            fade: 0.0,
-            alpha: 1.0,
-            kind: StarKind::Bulb as u8 as f32,
-            angle: 0.0,
-            seed: (seed - seed.floor()) as f32 * 1000.0,
-            pad: [colour as f32, 0.0],
-        });
+        self.stars.push(Star::bulb(p, size as f32, colour));
         self.cells.entry(key).or_default().push(index);
+    }
+
+    /// Warm white bulbs `size` metres across, `spacing` metres apart along
+    /// the polyline `line`.
+    pub(super) fn along(&mut self, line: &[DVec3], spacing: f64, size: f64) {
+        let mut carry = 0.0;
+        for pair in line.windows(2) {
+            let (a, b) = (pair[0], pair[1]);
+            let length = a.distance(b);
+            let mut at = carry;
+            while at < length {
+                self.add(a.lerp(b, at / length), size);
+                at += spacing;
+            }
+            carry = at - length;
+        }
     }
 
     /// The bulbs placed.

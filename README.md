@@ -66,9 +66,9 @@ Nine levels, all from the original except the last:
 | **The Tunnel** | A green tube with a line of lights overhead. |
 | **The City** | A blue highway between dark towers, under clouds. |
 | **Central Systems Matrix** | A black plain, a magenta horizon, signs. |
-| **A Cliffside Beach** | A teal coast road. |
+| **A Cliffside Beach** | A teal coast road under the cliffs, with white-sailed yachts drifting far out; a striped lighthouse on a headland sweeps its beam at night. |
 | **The Indian Pacific** | Rails across a rust-red desert under a pale sky, past buttes and mesas, saguaros, a telegraph line and a small frontier town; the one level in daylight. Now and then a steam train passes the other way. |
-| **Overpass** | Ramps, bridges and guard rails under a green sky. |
+| **Overpass** | Ramps, bridges and guard rails under a green sky, with yachts sailing the river below. |
 | **The Star Gate** | New here: a wormhole after the film, two ribbons of cloud above and below and a starfield around. |
 
 Eight other cars share the road by default, some of them coming the other

@@ -7,6 +7,7 @@
 pub mod camera;
 pub mod car;
 pub mod cargen;
+pub mod coast;
 pub mod cockpit;
 pub mod dashboard;
 pub mod level;
@@ -18,6 +19,7 @@ pub mod paths;
 pub mod road;
 pub mod schedule;
 pub mod settings;
+mod shapes;
 pub mod sun;
 pub mod train;
 pub mod weather;

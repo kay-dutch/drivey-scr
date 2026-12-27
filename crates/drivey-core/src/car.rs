@@ -564,6 +564,33 @@ mod tests {
     }
 
     #[test]
+    fn a_car_keeps_its_lane_round_the_coast_roads_bends() {
+        // The seeds whose roads had the tightest bends before the level's
+        // windiness came down from 0.3 to 0.2 (one left its lane by 11 m).
+        let level = crate::level::Level::builtin("CliffsideBeach")
+            .unwrap()
+            .unwrap();
+        for seed in [1, 6, 9] {
+            let models = level.model(seed).unwrap();
+            let road = models.main_road();
+            let mut sim = Sim::new(road, 0.0, 3.0, 2.0, DrivingSide::Right, 31.29, 0, seed);
+            let mut offsets = Vec::new();
+            for i in 0..(130 * 30) {
+                sim.step(road, 1.0 / 30.0);
+                if i >= 10 * 30 {
+                    let t = sim.along();
+                    offsets.push((sim.car.position - road.point(t)).dot(road.normal(t)));
+                }
+            }
+            let mut sorted = offsets.clone();
+            sorted.sort_by(f64::total_cmp);
+            let lane = sorted[sorted.len() / 2];
+            let worst = offsets.iter().map(|o| (o - lane).abs()).fold(0.0, f64::max);
+            assert!(worst < 1.5, "seed {seed}: {worst} m from its lane");
+        }
+    }
+
+    #[test]
     fn a_car_on_rails_keeps_to_its_track() {
         let level = crate::level::Level::builtin("TrainTracks")
             .unwrap()

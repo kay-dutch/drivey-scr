@@ -33,7 +33,8 @@ pub struct Pose {
     /// Pitch from accelerating (×π radians).
     pub pitch: f64,
     /// Roll of the camera about its view axis, radians (the Star Gate's
-    /// spin; 0 elsewhere).
+    /// spin; 0 elsewhere); for a posed model, its roll about its length
+    /// (a boat rocking; 0 for cars).
     pub roll: f64,
     /// Height of the road here (a level's elevation profile; 0 on flat
     /// levels).
@@ -334,7 +335,7 @@ pub fn sky_model(pose: &Pose, view: &View) -> DMat4 {
 
 /// Where the car's model goes: on the road, pitched with its climb.
 pub fn car_model(pose: &Pose) -> DMat4 {
-    car_exterior(pose) * DMat4::from_rotation_x(pose.climb)
+    car_exterior(pose) * DMat4::from_rotation_x(pose.climb) * DMat4::from_rotation_y(pose.roll)
 }
 
 /// The view matrix (world → camera space).

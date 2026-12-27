@@ -67,6 +67,8 @@ const PAINT_YELLOW: vec3<f32> = vec3<f32>(0.92, 0.68, 0.12);
 // Lights in the Cartoon look: white, as in Drivey, and aviation red on
 // anything taller than OBSTRUCTION_HEIGHT metres.
 const LAMP_WHITE: vec3<f32> = vec3<f32>(1.0, 1.0, 1.0);
+// A lighthouse beam's light.
+const BEAM_LIGHT: vec3<f32> = vec3<f32>(1.0, 0.95, 0.8);
 const OBSTRUCTION_RED: vec3<f32> = vec3<f32>(1.0, 0.1, 0.06);
 const OBSTRUCTION_HEIGHT: f32 = 30.0;
 // Their shade when off by day: the dark of the structure they sit on.
@@ -90,7 +92,7 @@ fn vs_main(v: VertexIn) -> VertexOut {
         out.paint = max(shade, 1e-3);
     } else if light == 254.0 {
         out.paint = -max(shade, 1e-3);
-    } else if light > 0.0 && light < 251.0 {
+    } else if light > 0.0 && light < 250.0 {
         // The cockpit's triangle lights (see drivey_core::cockpit), a slow
         // kaleidoscope: each runs its own 40 s cycle from its own offset:
         // fades in over 4 s, stays lit 16 to 30 s (a new pick each cycle),
@@ -111,6 +113,9 @@ fn vs_main(v: VertexIn) -> VertexOut {
     } else if light == 251.0 || light == 252.0 {
         // A train's coach window (251) or headlamp (252), lit after sunset.
         out.lamp = light - 248.0;
+    } else if light == 250.0 {
+        // A lighthouse's beam, shown only after sunset.
+        out.lamp = 5.0;
     }
     out.alpha = v.packed.y;
     out.id = v.extra.y;
@@ -173,6 +178,10 @@ const LANTERN_PIXELS: f32 = 3.0;
 const FLAME_PIXELS: f32 = 1.5;
 // A coloured string's red, green and yellow.
 const BULB_RED: vec3<f32> = vec3<f32>(1.0, 0.18, 0.12);
+// A boat's navigation lamps.
+const NAV_RED: vec3<f32> = vec3<f32>(1.0, 0.12, 0.08);
+const NAV_GREEN: vec3<f32> = vec3<f32>(0.1, 1.0, 0.35);
+const NAV_WHITE: vec3<f32> = vec3<f32>(1.0, 0.97, 0.9);
 const BULB_GREEN: vec3<f32> = vec3<f32>(0.2, 0.9, 0.3);
 const BULB_YELLOW: vec3<f32> = vec3<f32>(1.0, 0.82, 0.15);
 // The jets' twist, radians a second: a whole turn every 2 s, so the
@@ -195,7 +204,13 @@ fn vs_star(@builtin(vertex_index) index: u32, s: StarIn) -> StarOut {
     let sn = sin(s.extra.x);
     let turned = vec2<f32>(c * local.x - sn * local.y, sn * local.x + c * local.y);
 
-    let view_pos = u.model_view * vec4<f32>(s.position, 1.0);
+    var view_pos = u.model_view * vec4<f32>(s.position, 1.0);
+    if kind > 3.5 {
+        // A lantern's glow comes forward by half its width, so that the
+        // lamp's own case or glass room does not hide it.
+        let d = length(view_pos.xyz);
+        view_pos = vec4<f32>(view_pos.xyz * max(0.0, 1.0 - 0.5 * s.size / max(d, 1e-3)), 1.0);
+    }
     let screen_z = (u.gl_projection * view_pos).z;
     var clip = u.projection * view_pos;
     // Radius in pixels at this distance (projection[1][1] is the focal
@@ -224,6 +239,10 @@ fn vs_star(@builtin(vertex_index) index: u32, s: StarIn) -> StarOut {
     out.colour = s.extra.z;
     if kind > 3.5 {
         out.colour = min(max(0.2 * pixels, FLAME_PIXELS) / shown, 0.6);
+    }
+    if kind > 4.5 {
+        // A lamp's colour rides in the seed: it does not flicker.
+        out.seed = s.extra.z;
     }
     return out;
 }
@@ -255,6 +274,25 @@ fn fs_star(in: StarOut) -> @location(0) vec4<f32> {
     let t = u.params.w;
     var color: vec3<f32>;
     var cover: f32;
+    if in.kind > 4.5 {
+        // A navigation lamp: a steady white, red or green point in a soft
+        // glow of its colour; lit after sunset (resolution.z) in the
+        // Cartoon look (paint.y), out otherwise.
+        let d = length(in.local);
+        let edge = max(fwidth(d), 1e-4);
+        var own = NAV_WHITE;
+        if in.seed > 1.5 {
+            own = NAV_GREEN;
+        } else if in.seed > 0.5 {
+            own = NAV_RED;
+        }
+        let core = 1.0 - smoothstep(in.colour - edge, in.colour + edge, d);
+        let glow = 0.6 * exp(-5.0 * d * d) * (1.0 - smoothstep(0.7, 1.0, d));
+        let lit = u.resolution.z * u.paint.y;
+        color = mix(own, vec3<f32>(1.0), core * 0.5);
+        cover = max(core, glow) * lit;
+        return vec4<f32>(mix(color, u.background.rgb, u.params.z), in.alpha * cover);
+    }
     if in.kind > 3.5 {
         // An oil lantern: a bright flame in a soft warm glow, flickering
         // a little; lit after sunset (resolution.z) in the Cartoon look
@@ -345,6 +383,12 @@ fn rand(uv: vec2<f32>, t: f32) -> f32 {
 
 @fragment
 fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
+    if in.lamp > 4.5 {
+        // A lighthouse's beam: warm white light, after sunset (resolution.z)
+        // in the Cartoon look (paint.y) only.
+        let lit = u.resolution.z * u.paint.y;
+        return vec4<f32>(mix(BEAM_LIGHT, u.background.rgb, u.params.z), in.alpha * lit);
+    }
     // In the fragment stage the position builtin is the window coordinate.
     let dither = (rand(in.clip.xy, u.params.x) - 0.5) * u.params.y;
     let shade = clamp(in.shade + dither, 0.0, 1.0);
@@ -410,7 +454,8 @@ fn oct_decode(e: u32) -> vec3<f32> {
 
 @fragment
 fn fs_id(in: VertexOut) -> @location(0) u32 {
-    if in.alpha < 0.01 {
+    // A beam of light is no shape to outline.
+    if in.alpha < 0.01 || in.lamp > 4.5 {
         discard;
     }
     // The face's direction from the position's change across the pixel:

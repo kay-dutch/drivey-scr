@@ -7,6 +7,7 @@ use anyhow::{Context, Result, bail};
 use drivey_core::camera::{Mount, View};
 use drivey_core::car::DrivingSide;
 use drivey_core::cargen::{CarModel, build_car};
+use drivey_core::coast::{self, Sea};
 use drivey_core::dashboard::{Dashboard, PARTS};
 use drivey_core::settings::Look;
 use drivey_core::train::{self, Trains};
@@ -41,6 +42,11 @@ pub struct Loaded {
     pub trains: Option<Trains>,
     /// Index of the first train model in `car_models`.
     train_models: usize,
+    /// The yachts, and the lighthouse's beam, at sea beside the coast road
+    /// or on a level's river.
+    pub sea: Option<Sea>,
+    /// Index of the first sea model in `car_models`.
+    sea_models: usize,
     side: DrivingSide,
 }
 
@@ -59,6 +65,9 @@ impl Loaded {
     pub fn step(&mut self, dt: f64) {
         self.sim.step(self.models.main_road(), dt);
         self.step_trains(dt);
+        if let Some(sea) = &mut self.sea {
+            sea.step(dt);
+        }
         self.dashboard.observe(&self.sim.car);
         self.dashboard.update(self.side);
         self.step_weather(dt);
@@ -71,6 +80,9 @@ impl Loaded {
         for _ in 0..steps {
             self.sim.step(self.models.main_road(), 1.0 / 60.0);
             self.step_trains(1.0 / 60.0);
+            if let Some(sea) = &mut self.sea {
+                sea.step(1.0 / 60.0);
+            }
         }
     }
 
@@ -86,6 +98,11 @@ impl Loaded {
     /// The trains' steam now (none off the railway).
     pub fn smoke(&self) -> &[drivey_core::weather::Streak] {
         self.trains.as_ref().map_or(&[], |t| t.smoke())
+    }
+
+    /// Lights on what moves: the boats' lamps and holiday bulbs.
+    pub fn lamps(&self) -> &[drivey_core::Star] {
+        self.sea.as_ref().map_or(&[], |s| s.lamps())
     }
 
     /// Advance the weather by `dt` seconds where the car is now (done by
@@ -136,7 +153,8 @@ impl Loaded {
         self.show_dashboard && view.mount == Mount::Driver && view.yaw == 0.0
     }
 
-    /// The cars to draw for `view`: the others and any train, plus the
+    /// The cars to draw for `view`: the others, any train and what moves
+    /// at sea, plus the
     /// own car when the camera is outside it (not on the railway, which
     /// has trains instead of cars).
     pub fn car_instances(&self, view: &View) -> Vec<CarInstance> {
@@ -160,6 +178,12 @@ impl Loaded {
                         pose,
                     }),
             );
+        }
+        if let Some(sea) = &self.sea {
+            cars.extend(sea.poses().into_iter().map(|(model, pose)| CarInstance {
+                model: self.sea_models + model,
+                pose,
+            }));
         }
         if matches!(view.mount, Mount::Hood | Mount::Chase) && !train::runs_on(&self.level) {
             cars.push(CarInstance {
@@ -299,6 +323,18 @@ impl Loader {
             let towns = west::town_places(models.main_road(), seed);
             Trains::new(seed, lane, forced_train()).keeping_clear_of(&towns, west::TOWN_REACH)
         });
+        let sea_models = car_models.len();
+        let sea = coast::water(&level).and_then(|water| {
+            let river = models.roads.get("river");
+            let sea = match water {
+                coast::Water::Sea => Sea::new(models.main_road(), seed),
+                coast::Water::River { surface } => {
+                    Sea::on_river(river?, models.main_road(), surface, seed)
+                }
+            };
+            car_models.extend(coast::build_models(seed, water));
+            Some(sea)
+        });
         let weather = (self.weather && weather::suits(&level)).then(|| {
             // The clouds spread over the main road and well past it.
             let road = models.main_road();
@@ -312,7 +348,11 @@ impl Loader {
             Weather::new(
                 center,
                 reach,
-                weather::CloudLook::of(&level),
+                if self.look == Look::Cartoon {
+                    weather::CloudLook::in_cartoon()
+                } else {
+                    weather::CloudLook::of(&level)
+                },
                 seed,
                 crate::clock::unix_now(),
                 crate::clock::place_now(),
@@ -342,6 +382,8 @@ impl Loader {
             weather,
             trains,
             train_models,
+            sea,
+            sea_models,
             side: self.side,
         })
     }

@@ -52,6 +52,9 @@ pub enum StarKind {
     /// An oil lantern: a warm dot in a soft glow, flickering a little,
     /// lit after sunset in the Cartoon look.
     Lantern = 4,
+    /// A steady lamp, white, red or green (see [`Star::lamp`]): a boat's
+    /// navigation lights, lit after sunset in the Cartoon look.
+    Lamp = 5,
 }
 
 /// A star: drawn by the shader as a sprite that always faces the camera
@@ -81,6 +84,74 @@ pub struct Star {
     /// A bulb's colour (0 warm white, 1 red, 2 green, 3 yellow), then
     /// padding to 48 bytes.
     pub pad: [f32; 2],
+}
+
+impl Star {
+    /// An oil lamp's light at `pos`, its glow `size` metres across (see
+    /// [`StarKind::Lantern`]).
+    pub fn lantern(pos: DVec3, size: f32) -> Star {
+        let seed = (pos.x * 0.731 + pos.y * 1.177).rem_euclid(1.0) as f32 * 1000.0;
+        Star {
+            pos: pos.as_vec3().to_array(),
+            size,
+            shade: 1.0,
+            fade: 0.0,
+            alpha: 1.0,
+            kind: StarKind::Lantern as u8 as f32,
+            angle: 0.0,
+            seed,
+            pad: [0.0; 2],
+        }
+    }
+
+    /// A steady lamp at `pos`, its glow `size` metres across, `colour` 0
+    /// white, 1 red or 2 green (see [`StarKind::Lamp`]).
+    pub fn lamp(pos: DVec3, size: f32, colour: u32) -> Star {
+        Star {
+            pos: pos.as_vec3().to_array(),
+            size,
+            shade: 1.0,
+            fade: 0.0,
+            alpha: 1.0,
+            kind: StarKind::Lamp as u8 as f32,
+            angle: 0.0,
+            seed: 0.0,
+            pad: [colour as f32, 0.0],
+        }
+    }
+
+    /// A holiday bulb `size` metres across at `pos`, `colour` 0 warm
+    /// white, 1 red, 2 green or 3 yellow (see [`StarKind::Bulb`]), its
+    /// twinkle numbered by where it is.
+    pub fn bulb(pos: DVec3, size: f32, colour: u32) -> Star {
+        let seed = (pos.x * 12.9898 + pos.y * 78.233 + pos.z * 37.719).sin() * 43_758.545;
+        Star {
+            pos: pos.as_vec3().to_array(),
+            size,
+            shade: 1.0,
+            fade: 0.0,
+            alpha: 1.0,
+            kind: StarKind::Bulb as u8 as f32,
+            angle: 0.0,
+            seed: (seed - seed.floor()) as f32 * 1000.0,
+            pad: [colour as f32, 0.0],
+        }
+    }
+}
+
+/// Scenery made in code for one level: its pieces and its lights.
+#[derive(Debug, Clone, Default)]
+pub struct Scenery {
+    /// Each piece its own mesh (the blueprint look outlines every piece).
+    pub meshes: Vec<MeshData>,
+    /// Its lamps, as [`StarKind::Lantern`] stars.
+    pub lanterns: Vec<Star>,
+    /// Lines to string holiday lights along, as the level's own items
+    /// have them.
+    pub garlands: Vec<Vec<glam::DVec3>>,
+    /// Rock that keeps the level's own colour in the Cartoon look, each
+    /// piece its own mesh.
+    pub rock: Vec<MeshData>,
 }
 
 /// A triangle list.
@@ -407,6 +478,10 @@ pub const SKY_BLINK: f32 = 253.0 / 255.0;
 
 /// Radius of the sky dome (three.js: unit cylinder scaled by 100 000).
 pub const SKY_RADIUS: f64 = 100_000.0;
+
+/// The sky's shades (at the horizon, overhead) in the Cartoon look on
+/// every open-sky level, whatever the level's own: the Industrial Zone's.
+pub const CARTOON_SKY: (f64, f64) = (0.7, -0.15);
 
 /// The sky: half a cylinder lying across the car's heading, arching
 /// overhead, shaded from `sky_low` at the horizon to `sky_high` at the

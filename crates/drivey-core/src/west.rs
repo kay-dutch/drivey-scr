@@ -14,8 +14,9 @@ use std::f64::consts::{PI, TAU};
 use glam::{DVec2, DVec3};
 
 use crate::level::Level;
-use crate::mesh::{MeshData, Star, StarKind, Vertex};
+use crate::mesh::{MeshData, Scenery, Star};
 use crate::road::Road;
+use crate::shapes::{Line, Mesh, range};
 use crate::train::{self, WINDOW_BLINK};
 
 /// Whether `level` gets the scenery (the railway level).
@@ -35,15 +36,6 @@ const TOWN_SHADE: f64 = 0.07;
 const CLOUD_FLOOR: f64 = 170.0;
 const CLOUD_REACH: f64 = 2100.0;
 
-/// The scenery's pieces and its lights.
-#[derive(Debug, Clone, Default)]
-pub struct Scenery {
-    /// Each piece its own mesh (the blueprint look outlines every piece).
-    pub meshes: Vec<MeshData>,
-    /// The towns' lanterns, as [`StarKind::Lantern`] stars.
-    pub lanterns: Vec<Star>,
-}
-
 /// The scenery for `road`, the same for the same `seed`.
 pub fn scenery(road: &Road, seed: u64) -> Scenery {
     let mut rng = fastrand::Rng::with_seed(seed ^ 0x3E57);
@@ -60,6 +52,8 @@ pub fn scenery(road: &Road, seed: u64) -> Scenery {
     Scenery {
         meshes: out,
         lanterns: lamps.into_iter().map(lantern).collect(),
+        garlands: Vec::new(),
+        rock: Vec::new(),
     }
 }
 
@@ -69,18 +63,7 @@ const LANTERN_SIZE: f32 = 2.6;
 
 /// A lantern's light at `p`.
 fn lantern(p: DVec3) -> Star {
-    let seed = (p.x * 0.731 + p.y * 1.177).rem_euclid(1.0) as f32 * 1000.0;
-    Star {
-        pos: p.as_vec3().to_array(),
-        size: LANTERN_SIZE,
-        shade: 1.0,
-        fade: 0.0,
-        alpha: 1.0,
-        kind: StarKind::Lantern as u8 as f32,
-        angle: 0.0,
-        seed,
-        pad: [0.0; 2],
-    }
+    Star::lantern(p, LANTERN_SIZE)
 }
 
 /// A lantern's case around its light at `p`, hanging from `hook` above
@@ -88,209 +71,6 @@ fn lantern(p: DVec3) -> Star {
 fn lantern_case(m: &mut Mesh, p: DVec3, hook: DVec3) {
     m.tube(p + DVec3::Z * 0.2, hook, 0.02, 4, false);
     m.tube(p - DVec3::Z * 0.2, p + DVec3::Z * 0.2, 0.06, 4, false);
-}
-
-/// The road's centre line sampled every few metres, for distances to it.
-struct Line {
-    points: Vec<DVec2>,
-}
-
-impl Line {
-    const STEP: f64 = 8.0;
-
-    fn new(road: &Road) -> Line {
-        Line::with_step(road, Self::STEP)
-    }
-
-    fn with_step(road: &Road, step: f64) -> Line {
-        let n = (road.length() / step).ceil().max(8.0) as usize;
-        Line {
-            points: (0..n).map(|i| road.point(i as f64 / n as f64)).collect(),
-        }
-    }
-
-    /// Metres from `p` to the nearest sample (within half a step of the
-    /// true distance).
-    fn distance(&self, p: DVec2) -> f64 {
-        self.points
-            .iter()
-            .map(|q| q.distance_squared(p))
-            .fold(f64::INFINITY, f64::min)
-            .sqrt()
-    }
-}
-
-/// Triangles of one shade.
-struct Mesh {
-    data: MeshData,
-    shade: f32,
-}
-
-impl Mesh {
-    fn new(shade: f64) -> Mesh {
-        Mesh {
-            data: MeshData::default(),
-            shade: shade as f32,
-        }
-    }
-
-    fn vertex(&self, p: DVec3, blink: f32) -> Vertex {
-        Vertex {
-            pos: [p.x as f32, p.y as f32, p.z as f32],
-            shade: self.shade,
-            alpha: 1.0,
-            fade: 0.0,
-            bulge: 0.0,
-            blink,
-            id: 0,
-        }
-    }
-
-    fn tri(&mut self, a: DVec3, b: DVec3, c: DVec3) {
-        let v = [
-            self.vertex(a, 0.0),
-            self.vertex(b, 0.0),
-            self.vertex(c, 0.0),
-        ];
-        self.data.vertices.extend(v);
-    }
-
-    fn quad_blink(&mut self, q: [DVec3; 4], blink: f32) {
-        let v = q.map(|p| self.vertex(p, blink));
-        self.data
-            .vertices
-            .extend([v[0], v[1], v[2], v[0], v[2], v[3]]);
-    }
-
-    fn quad(&mut self, q: [DVec3; 4]) {
-        self.quad_blink(q, 0.0);
-    }
-
-    /// A fan over the closed outline `ring` from its centroid.
-    fn cap(&mut self, ring: &[DVec3]) {
-        let c = ring.iter().copied().sum::<DVec3>() / ring.len() as f64;
-        for i in 0..ring.len() {
-            self.tri(c, ring[i], ring[(i + 1) % ring.len()]);
-        }
-    }
-
-    /// Bands between consecutive closed rings of the same length, capped
-    /// at the top.
-    fn rings(&mut self, rings: &[Vec<DVec3>]) {
-        for pair in rings.windows(2) {
-            let (a, b) = (&pair[0], &pair[1]);
-            for i in 0..a.len() {
-                let j = (i + 1) % a.len();
-                self.quad([a[i], a[j], b[j], b[i]]);
-            }
-        }
-        if let Some(top) = rings.last() {
-            self.cap(top);
-        }
-    }
-
-    /// A closed tube of `radius` from `a` to `b`, `sides` round, its far
-    /// end rounded off when `dome`.
-    fn tube(&mut self, a: DVec3, b: DVec3, radius: f64, sides: usize, dome: bool) {
-        let axis = (b - a).normalize_or(DVec3::Z);
-        let side = if axis.z.abs() > 0.9 {
-            DVec3::X
-        } else {
-            DVec3::Z
-        };
-        let u = axis.cross(side).normalize();
-        let w = axis.cross(u);
-        let ring = |at: DVec3, r: f64| -> Vec<DVec3> {
-            (0..sides)
-                .map(|i| {
-                    let t = i as f64 / sides as f64 * TAU;
-                    at + (u * t.cos() + w * t.sin()) * r
-                })
-                .collect()
-        };
-        let bottom = ring(a, radius);
-        self.cap(&bottom);
-        let mut rings = vec![bottom, ring(b, radius)];
-        if dome {
-            rings.push(ring(b + axis * radius * 0.55, radius * 0.7));
-            rings.push(ring(b + axis * radius * 0.85, radius * 0.3));
-        }
-        self.rings(&rings);
-    }
-
-    /// A wire from `a` to `b`, `thickness` square in section, sagging
-    /// `sag` metres in the middle.  Its top and bottom carry the bulge
-    /// (see [`Vertex::bulge`]), as the level's wires do, so it stays
-    /// about a pixel thick far off instead of breaking up.
-    fn wire(&mut self, a: DVec3, b: DVec3, thickness: f64, sag: f64) {
-        const SEGMENTS: usize = 8;
-        let side = (b - a).cross(DVec3::Z).normalize_or(DVec3::X) * thickness / 2.0;
-        let up = DVec3::Z * thickness / 2.0;
-        let at = |i: usize| {
-            let t = i as f64 / SEGMENTS as f64;
-            a.lerp(b, t) - DVec3::Z * sag * 4.0 * t * (1.0 - t)
-        };
-        let corner = |p: DVec3, s: f64, top: bool| Vertex {
-            bulge: if top { 1.0 } else { -1.0 },
-            ..self.vertex(p + side * s + if top { up } else { -up }, 0.0)
-        };
-        let mut vertices = Vec::with_capacity(SEGMENTS * 24);
-        for i in 0..SEGMENTS {
-            let (p, q) = (at(i), at(i + 1));
-            // Top, bottom and the two sides, corner by corner round the
-            // section.
-            let ring = |c: DVec3| {
-                [
-                    corner(c, -1.0, true),
-                    corner(c, 1.0, true),
-                    corner(c, 1.0, false),
-                    corner(c, -1.0, false),
-                ]
-            };
-            let (r0, r1) = (ring(p), ring(q));
-            for k in 0..4 {
-                let j = (k + 1) % 4;
-                vertices.extend([r0[k], r0[j], r1[j], r0[k], r1[j], r1[k]]);
-            }
-        }
-        self.data.vertices.extend(vertices);
-    }
-
-    /// A tube along `path` (points with their radii) that bends in one
-    /// plane, `across` being square to that plane; capped at the start,
-    /// and rounded off at the end when `dome`.
-    fn sweep(&mut self, path: &[(DVec3, f64)], across: DVec3, sides: usize, dome: bool) {
-        let n = path.len();
-        let tangent = |i: usize| {
-            let (a, b) = (path[i.saturating_sub(1)].0, path[(i + 1).min(n - 1)].0);
-            (b - a).normalize_or(DVec3::Z)
-        };
-        let ring = |at: DVec3, along: DVec3, r: f64| -> Vec<DVec3> {
-            let w = along.cross(across).normalize_or(DVec3::Y);
-            (0..sides)
-                .map(|i| {
-                    let t = i as f64 / sides as f64 * TAU;
-                    at + (across * t.cos() + w * t.sin()) * r
-                })
-                .collect()
-        };
-        let mut rings: Vec<Vec<DVec3>> = (0..n)
-            .map(|i| ring(path[i].0, tangent(i), path[i].1))
-            .collect();
-        self.cap(&rings[0]);
-        if dome {
-            let (end, r) = path[n - 1];
-            let along = tangent(n - 1);
-            for (up, k) in [(0.3, 0.92), (0.6, 0.75), (0.85, 0.45)] {
-                rings.push(ring(end + along * r * up, along, r * k));
-            }
-        }
-        self.rings(&rings);
-    }
-
-    fn finish(self) -> MeshData {
-        self.data
-    }
 }
 
 /// Coordinates that follow the line from a place `s` metres along the
@@ -381,10 +161,6 @@ trait Space {
             ]);
         }
     }
-}
-
-fn range(rng: &mut fastrand::Rng, (lo, hi): (f64, f64)) -> f64 {
-    lo + (hi - lo) * rng.f64()
 }
 
 // ---------------------------------------------------------------- rocks

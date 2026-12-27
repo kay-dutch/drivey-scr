@@ -178,6 +178,7 @@ fn dump(cli: &Cli, settings: &Settings, loader: &Loader, path: &std::path::Path)
         look: loaded.look,
         weather: loaded.weather.as_ref(),
         smoke: loaded.smoke(),
+        lamps: loaded.lamps(),
     };
     let rgba = render::render_to_rgba(&gpu, &mut renderer, &scene, &frame)?;
     let ms = started.elapsed().as_secs_f64() * 1000.0;
@@ -239,6 +240,7 @@ fn dump_screens(
             look: loaded.look,
             weather: loaded.weather.as_ref(),
             smoke: loaded.smoke(),
+            lamps: loaded.lamps(),
         };
         let mut renderer = render::Renderer::new(gpu, render::DUMP_FORMAT, w, h);
         let rgba = render::render_to_rgba(gpu, &mut renderer, scene, &frame)?;
