@@ -60,19 +60,19 @@ pub enum Look {
 /// The looks in dialog order.
 pub const LOOKS: [Look; 5] = [
     Look::Normal,
+    Look::Cartoon,
     Look::Blueprint,
     Look::Retro,
     Look::Technicolor,
-    Look::Cartoon,
 ];
 
 /// What the dialogs call the looks, in [`LOOKS`] order.
 pub const LOOK_NAMES: [&str; 5] = [
     "Normal",
+    "Cartoon",
     "Blueprint",
     "Retro wireframe",
     "Technicolor",
-    "Cartoon",
 ];
 
 /// The time of day the drive is set at: the real one, or a moment of

@@ -87,16 +87,16 @@ screen saver control panel open the same dialog:
 - **Driving side**: right or left.
 - **Dashboard**: the original's gauges and steering wheel in the driver's
   view; in the Star Gate, a starship cockpit instead. Off by default.
-- **Look**: the usual dusk; Blueprint, every piece outlined in pale lines
-  on Prussian blue, after Drivey.js's wireframe mode; or Retro wireframe,
-  a green vector display with every edge glowing and the other cars in
-  red; Technicolor, the usual dusk with its colour slowly turning
-  through the rainbow, once every three minutes; or Cartoon, coloured
-  like the sky outside in bold colours: dark violet at night,
-  purple and red at dawn, blue at midday with yellow and white road
-  lines, gold and deep red at sunset, following the real sunrise and
-  sunset for the season. It works out where the sun is from the clock
-  and the time zone, never your location.
+- **Look**: the usual dusk; Cartoon, coloured like the sky outside in
+  bold colours: dark violet at night, purple and red at dawn, blue at
+  midday with yellow and white road lines, gold and deep red at sunset,
+  following the real sunrise and sunset for the season (it works out
+  where the sun is from the clock and the time zone, never your
+  location); Blueprint, every piece outlined in pale lines on Prussian
+  blue, after Drivey.js's wireframe mode; Retro wireframe, a green
+  vector display with every edge glowing and the other cars in red; or
+  Technicolor, the usual dusk with its colour slowly turning through the
+  rainbow, once every three minutes.
 - **Time of day**: follow the real time, or hold one all day: Original,
   the original's dusk in each level's classic colours with the lights on,
   in the Cartoon look too; or dawn, midday, sunset, dusk or night, which
