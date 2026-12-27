@@ -74,6 +74,13 @@ const HOT_AIR_SPREAD: (f64, f64) = (500.0, 250.0);
 const FLAME: f32 = 1.4;
 /// How far off a balloon is out of sight even in front, metres.
 const OUT_OF_SIGHT: f64 = 2500.0;
+/// A hot-air balloon within this many metres ahead (within 60 degrees of
+/// the way the viewer looks) is in view; on coming into view it fires its
+/// burner some seconds later (in this range), at most once in a burst and
+/// this many seconds more.
+const IN_VIEW: f64 = 1200.0;
+const KICK_DELAY: (f64, f64) = (3.0, 5.0);
+const KICK_REST: f64 = 8.0;
 /// Size of its navigation lamps, metres.
 const NAV_LAMP: f32 = 2.5;
 
@@ -397,6 +404,10 @@ struct Flight {
     heading: f64,
     /// Past its line's end and out of sight, waiting to come round again.
     gone: bool,
+    /// Whether it was in view ahead last step, and when the burst its
+    /// coming into view set off starts, seconds.
+    in_view: bool,
+    kick: f64,
 }
 
 /// Balloons drifting with one wind over a level centred on `centre` and
@@ -434,6 +445,8 @@ fn drift(
                 spin: range(rng, (-0.02, 0.02)),
                 heading: rng.f64() * TAU,
                 gone: false,
+                in_view: false,
+                kick: f64::NEG_INFINITY,
             }
         })
         .collect()
@@ -594,6 +607,24 @@ impl Air {
                 f.gone = false;
                 *shift += s;
             }
+            // A hot-air balloon coming into view ahead fires its burner
+            // soon after, unless it fired for that a little before.
+            let p = from + along * (start + f.speed * self.time - *shift);
+            let in_view = !f.gone
+                && eye.is_some_and(|(at, look)| {
+                    let d = p - at;
+                    d.length() < IN_VIEW && d.dot(look) > 0.5 * d.length()
+                });
+            if self.craft == Craft::HotAir
+                && in_view
+                && !f.in_view
+                && self.time - f.kick > hot_air::BURST + KICK_REST
+            {
+                // Its own wait each time, from where and when it is.
+                let h = (f.model as f64 * 12.9898 + self.time * 0.731).sin() * 43_758.545;
+                f.kick = self.time + KICK_DELAY.0 + (KICK_DELAY.1 - KICK_DELAY.0) * h.fract().abs();
+            }
+            f.in_view = in_view;
         }
         self.place_lamps();
     }
@@ -663,7 +694,8 @@ impl Air {
                 let mut model = f.model;
                 let mut glow = 0.0;
                 if self.craft == Craft::HotAir {
-                    glow = hot_air::burner(model, self.time) as f32;
+                    let kicked = hot_air::burst(model, self.time - f.kick, self.time);
+                    glow = hot_air::burner(model, self.time).max(kicked) as f32;
                     if glow > 0.0 {
                         // Lit by its burner while it fires.
                         model += BALLOONS;
@@ -749,6 +781,35 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn hot_air_balloons_fire_their_burners_as_they_come_into_view() {
+        let models = level("CliffsideBeach").model(3).unwrap();
+        let road = models.main_road();
+        let mut air = Air::new(Craft::HotAir, road, 3);
+        let lap = road.length();
+        let mut kicks = 0;
+        // Driving round at 25 m/s for half an hour, ten steps a second.
+        for k in 0..18_000 {
+            let along = (f64::from(k) * 2.5 / lap).fract();
+            let at = road.point(along);
+            let ahead = road.point((along + 0.001).fract()) - at;
+            air.watch(at, ahead.y.atan2(ahead.x));
+            let before: Vec<f64> = air.flights.iter().map(|f| f.kick).collect();
+            air.step(0.1);
+            for (f, &was) in air.flights.iter().zip(&before) {
+                if f.kick != was {
+                    kicks += 1;
+                    assert!(f.in_view, "a burst for a balloon out of view");
+                    let wait = f.kick - air.time;
+                    assert!((KICK_DELAY.0..=KICK_DELAY.1).contains(&wait), "{wait} s");
+                    let lit = hot_air::burst(f.model, 1.0, f.kick + 1.0);
+                    assert!(lit > 0.5, "{lit}");
+                }
+            }
+        }
+        assert!(kicks > 5, "{kicks} bursts on coming into view");
     }
 
     #[test]

@@ -293,17 +293,28 @@ fn colour(pattern: Pattern, n: usize, row: usize, gore: usize) -> usize {
 }
 
 /// How strongly the burner of the balloon `index` burns at `time`, 0 to
-/// 1: a burst of a few seconds every half minute or so, each balloon at
-/// its own moments, the flame building up and dying away, flickering.
+/// 1: a burst of a few seconds every quarter to half minute, each balloon
+/// at its own moments.
 pub(super) fn burner(index: usize, time: f64) -> f64 {
-    let period = 24.0 + 7.0 * (index % 4) as f64;
+    let period = 14.0 + 5.0 * (index % 4) as f64;
     let phase = (index as f64 * 0.618).fract();
-    let t = (time / period + phase).fract() * period;
+    burst(index, (time / period + phase).fract() * period, time)
+}
+
+/// How strongly the burner of the balloon `index` burns at `time`, `t`
+/// seconds into a burst, 0 to 1: the flame building up and dying away,
+/// flickering as it roars; 0 outside the burst.
+pub(super) fn burst(index: usize, t: f64, time: f64) -> f64 {
+    if !(0.0..BURN + FLAME_DOWN).contains(&t) {
+        return 0.0;
+    }
     let flame = smooth(t / FLAME_UP) * (1.0 - smooth((t - BURN) / FLAME_DOWN));
-    // Roaring: the flame flickers while it burns.
     let roar = 0.5 + 0.25 * (time * 23.0 + index as f64).sin() + 0.25 * (time * 37.0).sin();
     flame * (1.0 - FLICKER * roar)
 }
+
+/// How long a burst lasts, flame dying away included, seconds.
+pub(super) const BURST: f64 = BURN + FLAME_DOWN;
 
 /// 0 below 0, 1 above 1, easing in and out between.
 fn smooth(x: f64) -> f64 {
@@ -391,7 +402,7 @@ mod tests {
         let on = |i: usize, t: f64| burner(i, t) > 0.1;
         for index in 0..5 {
             let lit = (0..600).filter(|&t| on(index, f64::from(t))).count();
-            assert!((40..160).contains(&lit), "balloon {index}: {lit} s of 600");
+            assert!((80..240).contains(&lit), "balloon {index}: {lit} s of 600");
         }
         let together = (0..600)
             .filter(|&t| (0..5).all(|i| on(i, f64::from(t))))

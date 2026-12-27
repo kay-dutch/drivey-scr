@@ -1,7 +1,7 @@
 //! The night sky over the open roads: the real stars as they stand over
 //! the time zone's city, turning through the night, a meteor now and then
-//! (about one every five minutes), and on about one night in thirty a
-//! comet that hangs in the sky all night.  Everything is a pure function
+//! (about one every two and a half minutes), and on about one night in
+//! thirty a comet that hangs in the sky all night.  Everything is a pure function
 //! of the time and the place, like the weather's schedule.  The world's
 //! north is +y and east +x.
 
@@ -31,8 +31,8 @@ const TAIL_END: f64 = 420.0;
 const J2000_UNIX: f64 = 946_728_000.0;
 /// Meteors are planned in slots of this many seconds...
 const METEOR_SLOT: f64 = 10.0;
-/// ...each holding one with this chance: one every 300 s on average.
-const METEOR_CHANCE: f64 = METEOR_SLOT / 300.0;
+/// ...each holding one with this chance: one every 150 s on average.
+const METEOR_CHANCE: f64 = METEOR_SLOT / 150.0;
 /// How often a night has a comet.
 const COMET_CHANCE: f64 = 1.0 / 30.0;
 
@@ -347,7 +347,7 @@ mod tests {
     const DAY: f64 = 1_772_323_200.0;
 
     #[test]
-    fn about_one_meteor_every_five_minutes() {
+    fn about_one_meteor_every_two_and_a_half_minutes() {
         let mut seen = 0;
         let mut last_start = f64::MIN;
         // A week, sampled every tenth of a second around each slot.
@@ -365,7 +365,7 @@ mod tests {
             }
         }
         let per_hour = f64::from(seen) / (7.0 * 24.0);
-        assert!((9.0..15.0).contains(&per_hour), "{per_hour} an hour");
+        assert!((20.0..28.0).contains(&per_hour), "{per_hour} an hour");
     }
 
     #[test]
