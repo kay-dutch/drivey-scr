@@ -56,6 +56,8 @@ struct VertexOut {
     // structures (the smokestacks), 3 for a train's window, 4 for its
     // headlamp, else 0.  Not the sky (blink 253), whose shade can pass 1 too.
     @location(6) lamp: f32,
+    // A balloon's gore colour: its number + 1 (blink 240 to 247), else 0.
+    @location(7) stripe: f32,
 };
 
 // Road paint: off-white and the centre line's yellow, mixed with the
@@ -92,6 +94,12 @@ fn vs_main(v: VertexIn) -> VertexOut {
         out.paint = max(shade, 1e-3);
     } else if light == 254.0 {
         out.paint = -max(shade, 1e-3);
+    } else if light >= 240.0 && light < 250.0 {
+        out.stripe = light - 239.0;
+    } else if light == 239.0 {
+        // The Albatross's porthole: brass (stripe colour 2) by day, lit
+        // like a coach window (lamp 3, below) after sunset.
+        out.stripe = 3.0;
     } else if light > 0.0 && light < 250.0 {
         // The cockpit's triangle lights (see drivey_core::cockpit), a slow
         // kaleidoscope: each runs its own 40 s cycle from its own offset:
@@ -110,6 +118,8 @@ fn vs_main(v: VertexIn) -> VertexOut {
     out.shade = clamp(shade - fade * screen_z / u.resolution.y, 0.0, 1.0);
     if light == 0.0 && shade >= 0.99 {
         out.lamp = select(1.0, 2.0, v.position.z > OBSTRUCTION_HEIGHT);
+    } else if light == 239.0 {
+        out.lamp = 3.0;
     } else if light == 251.0 || light == 252.0 {
         // A train's coach window (251) or headlamp (252), lit after sunset.
         out.lamp = light - 248.0;
@@ -381,6 +391,24 @@ fn rand(uv: vec2<f32>, t: f32) -> f32 {
     return fract(sin(sn) * c + t);
 }
 
+// Balloons' gore colours (drivey_core::air::STRIPES): the muted ones of
+// 19th-century balloons.
+fn stripe_colour(i: u32) -> vec3<f32> {
+    switch i {
+        case 0u: { return vec3<f32>(0.93, 0.88, 0.74); }
+        case 1u: { return vec3<f32>(0.72, 0.16, 0.14); }
+        case 2u: { return vec3<f32>(0.9, 0.7, 0.14); }
+        case 3u: { return vec3<f32>(0.13, 0.19, 0.4); }
+        case 4u: { return vec3<f32>(0.2, 0.42, 0.25); }
+        case 5u: { return vec3<f32>(0.45, 0.62, 0.8); }
+        case 6u: { return vec3<f32>(0.78, 0.38, 0.18); }
+        case 7u: { return vec3<f32>(0.45, 0.2, 0.32); }
+        // The Albatross: deep blue hull, red band and pennant.
+        case 8u: { return vec3<f32>(0.05, 0.3, 0.7); }
+        default: { return vec3<f32>(0.92, 0.12, 0.1); }
+    }
+}
+
 @fragment
 fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     if in.lamp > 4.5 {
@@ -408,9 +436,15 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
             color = mix(off, color, u.resolution.z);
         }
     }
+    if in.stripe > 0.5 && u.paint.y > 0.5 {
+        // A balloon's gore or the Albatross's paint: its own colour in the
+        // Cartoon look, lit by the sky's light (warm at sunset, dim at
+        // night).
+        color = stripe_colour(u32(in.stripe - 0.5)) * u.light_tint.rgb;
+    }
     if in.lamp > 2.5 && u.paint.y > 0.5 {
-        // A train's window (3) or headlamp (4): its own shade by day, lit
-        // after sunset.
+        // A train's window (3) or headlamp (4), or a porthole: its own
+        // shade (or paint) by day, lit after sunset.
         color = mix(color, select(BULB_WARM, LAMP_WHITE, in.lamp > 3.5), u.resolution.z);
     }
     color = mix(color, FLASH_COLOR, in.flash);

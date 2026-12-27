@@ -67,10 +67,14 @@ impl Mesh {
     }
 
     pub(crate) fn tri(&mut self, a: DVec3, b: DVec3, c: DVec3) {
+        self.tri_blink(a, b, c, 0.0);
+    }
+
+    pub(crate) fn tri_blink(&mut self, a: DVec3, b: DVec3, c: DVec3, blink: f32) {
         let v = [
-            self.vertex(a, 0.0),
-            self.vertex(b, 0.0),
-            self.vertex(c, 0.0),
+            self.vertex(a, blink),
+            self.vertex(b, blink),
+            self.vertex(c, blink),
         ];
         self.data.vertices.extend(v);
     }

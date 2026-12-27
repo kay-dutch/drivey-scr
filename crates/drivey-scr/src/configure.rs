@@ -615,7 +615,7 @@ pub fn run(parent: Option<isize>) -> Result<bool> {
     y += ROW;
     let weather = child(
         "BUTTON",
-        "Weather: rain, snow and storms",
+        "Weather and effects",
         BS_AUTOCHECKBOX as WINDOW_STYLE | WS_TABSTOP,
         ID_WEATHER,
         control_x,

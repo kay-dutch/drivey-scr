@@ -1,0 +1,718 @@
+//! Aircraft over the open levels: 19th-century balloons in their gores'
+//! colours drifting with the wind over the railway, with now and then
+//! Robur's Albatross, and a modern blimp cruising round the coast
+//! road and Overpass.  Posed like cars (see [`crate::camera::car_model`]):
+//! model +y forward, +x starboard, +z up, at the pose's height.
+
+mod albatross;
+
+use std::f64::consts::{PI, TAU};
+
+use glam::{DVec2, DVec3};
+
+use crate::cargen::CarModel;
+use crate::mesh::{MeshData, Star};
+use crate::road::Road;
+use crate::shapes::{Mesh, range};
+use crate::train::WINDOW_BLINK;
+use crate::{Level, camera::Pose};
+
+/// What flies over a level.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Craft {
+    /// 19th-century balloons drifting with the wind: the railway.
+    Balloon,
+    /// A dirigible cruising round: the coast road and Overpass.
+    Dirigible,
+}
+
+/// What flies over `level`, if anything.
+pub fn craft(level: &Level) -> Option<Craft> {
+    if crate::train::runs_on(level) {
+        Some(Craft::Balloon)
+    } else if crate::coast::runs_on(level) || level.name == "Overpass" {
+        Some(Craft::Dirigible)
+    } else {
+        None
+    }
+}
+
+/// Shade of a balloon's basket and cables, and the darkest of its
+/// envelope's tones (its stripes take their own colours in the Cartoon
+/// look).
+const BALLOON_SHADE: f64 = 0.07;
+/// Size of the lantern hanging at a balloon's basket, metres.
+const LANTERN: f32 = 0.9;
+/// Shades of a dirigible: a white hull and fins, a dark gondola and
+/// engines.
+const HULL_SHADE: f64 = 0.9;
+const GONDOLA_SHADE: f64 = 0.15;
+
+/// How many balloons drift over the railway, their envelopes' radius,
+/// metres, how high (under the level's own clouds), how fast, and how far
+/// beyond the railway they go
+/// before coming round again (so small that nobody sees them go).
+const BALLOONS: usize = 5;
+const ENVELOPE: (f64, f64) = (9.0, 12.0);
+const BALLOON_HEIGHT: (f64, f64) = (60.0, 150.0);
+const BALLOON_SPEED: (f64, f64) = (3.0, 5.0);
+const BALLOON_BEYOND: f64 = 2000.0;
+/// How far to the side of the railway's centre the balloons' lines pass.
+const BALLOON_ASIDE: f64 = 400.0;
+
+/// A dirigible's length, metres; how far beyond the road it cruises round,
+/// how high, how fast.
+const DIRIGIBLE_LENGTH: (f64, f64) = (55.0, 80.0);
+const DIRIGIBLE_OFF: (f64, f64) = (120.0, 300.0);
+const DIRIGIBLE_HEIGHT: (f64, f64) = (80.0, 140.0);
+const DIRIGIBLE_SPEED: (f64, f64) = (9.0, 14.0);
+/// Size of its navigation lamps, metres.
+const NAV_LAMP: f32 = 2.5;
+
+/// The models [`Air`] poses for `craft`, picked by `seed`: one for each
+/// balloon and the Albatross's drawings, or the dirigible.
+pub fn build_models(craft: Craft, seed: u64) -> Vec<CarModel> {
+    let mut rng = fastrand::Rng::with_seed(seed ^ 0xA1F7);
+    let solid = |opaque| CarModel {
+        opaque,
+        windows: MeshData::default(),
+    };
+    match craft {
+        Craft::Balloon => (0..BALLOONS)
+            .map(|_| {
+                let r = range(&mut rng, ENVELOPE);
+                solid(balloon(r, &mut rng).0)
+            })
+            .chain((0..albatross::FRAMES).map(|f| CarModel {
+                opaque: albatross::model(f).0,
+                windows: albatross::searchlight(),
+            }))
+            .collect(),
+        Craft::Dirigible => vec![solid(dirigible(&Dirigible::random(&mut rng)).0)],
+    }
+}
+
+/// The colours a balloon's gores may carry, in the Cartoon look (the
+/// shader's `stripe_colour`), the muted ones of 19th-century balloons:
+/// cream, crimson, ochre, navy, forest green, soft blue, brick, plum.
+pub const STRIPES: usize = 8;
+/// Cream, the commonest of them.
+const CREAM: usize = 0;
+/// Ochre gold, also the Albatross's brass and its flag's sun and stars.
+const OCHRE: usize = 2;
+
+/// Two more painted colours past the balloons' (the shader's
+/// `stripe_colour` 8 and 9): the Albatross's deep blue hull, and the red
+/// of the band along its top and of its pennant.
+const AZURE: usize = STRIPES;
+const RED: usize = STRIPES + 1;
+
+/// The [`Vertex::blink`](crate::mesh::Vertex::blink) value that marks
+/// painted colour `k` (a balloon stripe below `STRIPES`, then [`AZURE`]
+/// and [`RED`]).
+fn stripe_blink(k: usize) -> f32 {
+    (240 + k.min(RED)) as f32 / 255.0
+}
+
+/// A 19th-century balloon with an envelope of radius `r`, coloured by
+/// `rng`: a round envelope narrowing to a short pointed neck, its gores
+/// in two colours by turns (now and then with a band round the middle),
+/// a load ring under it and long ropes down to a small basket.  The
+/// basket's floor is at z = 0.  Returns it and where its lantern hangs.
+fn balloon(r: f64, rng: &mut fastrand::Rng) -> (MeshData, DVec3) {
+    const GORES: usize = 16;
+    const ROWS: usize = 16;
+    // Cream and another colour, or two others.
+    let pair = |rng: &mut fastrand::Rng| -> [usize; 2] {
+        let a = if rng.f64() < 0.6 {
+            CREAM
+        } else {
+            1 + rng.usize(..STRIPES - 1)
+        };
+        let mut b = 1 + rng.usize(..STRIPES - 1);
+        while b == a {
+            b = 1 + rng.usize(..STRIPES - 1);
+        }
+        [a, b]
+    };
+    let gores = pair(rng);
+    let band = (rng.f64() < 0.35).then(|| 1 + rng.usize(..STRIPES - 1));
+    let basket = (r * 0.12).max(1.0);
+    let hang = r * 1.0;
+    let neck_z = basket + hang;
+    // The profile from the neck's point (t 0) up to the crown (t 1): a
+    // short cone into a sphere.
+    const NECK: f64 = 0.18;
+    let profile = |t: f64| -> (f64, f64) {
+        if t < NECK {
+            let k = t / NECK;
+            // The cone meets the sphere 40 degrees below its equator.
+            let a = -40.0_f64.to_radians();
+            let (zj, xj) = (r * (1.0 + a.sin()), r * a.cos());
+            (zj * k, (0.06 * r) + (xj - 0.06 * r) * k.powf(1.4))
+        } else {
+            let a =
+                -40.0_f64.to_radians() + (t - NECK) / (1.0 - NECK) * (90.0_f64 + 40.0).to_radians();
+            (r * (1.0 + a.sin()), r * a.cos())
+        }
+    };
+    let point = |row: usize, gore: usize| {
+        let (z, x) = profile(row as f64 / ROWS as f64);
+        let a = gore as f64 / GORES as f64 * TAU;
+        DVec3::new(x * a.cos(), x * a.sin(), neck_z + z)
+    };
+    let equator = (NECK + (1.0 - NECK) * 40.0 / 130.0) * ROWS as f64;
+    let colour = |row: usize, gore: usize| -> usize {
+        match band {
+            Some(k) if (row as f64 - equator).abs() < 1.0 => k,
+            _ => gores[gore % 2],
+        }
+    };
+    // One mesh per colour, its shade a little different from the next so
+    // the gores show as tones in the looks without colour.
+    let mut panels: Vec<Mesh> = (0..STRIPES)
+        .map(|k| Mesh::new(BALLOON_SHADE + 0.06 * (k % 2) as f64))
+        .collect();
+    for row in 0..ROWS {
+        for gore in 0..GORES {
+            let next = (gore + 1) % GORES;
+            let k = colour(row, gore);
+            panels[k].quad_blink(
+                [
+                    point(row, gore),
+                    point(row, next),
+                    point(row + 1, next),
+                    point(row + 1, gore),
+                ],
+                stripe_blink(k),
+            );
+        }
+    }
+    let mut out = MeshData::default();
+    for m in panels {
+        out.append(m.finish());
+    }
+    // The load ring, the ropes and the basket, dark.
+    let mut m = Mesh::new(BALLOON_SHADE);
+    let load = neck_z - hang * 0.2;
+    let lr = r * 0.22;
+    let ring: Vec<DVec3> = (0..10)
+        .map(|i| {
+            let a = f64::from(i) / 10.0 * TAU;
+            DVec3::new(lr * a.cos(), lr * a.sin(), load)
+        })
+        .collect();
+    for (a, b) in ring.iter().zip(ring.iter().cycle().skip(1)) {
+        m.wire(*a, *b, 0.1, 0.0);
+    }
+    // Ropes from the envelope's widest part down to the ring, and from the
+    // ring to the basket.
+    for i in 0..8 {
+        let a = f64::from(i) / 8.0 * TAU;
+        let side = DVec3::new(a.cos(), a.sin(), 0.0);
+        let low = profile(NECK + 0.05);
+        let on = side * low.1 + DVec3::Z * (neck_z + low.0);
+        m.wire(on, side * lr + DVec3::Z * load, 0.06, 0.0);
+    }
+    let b = basket / 2.0;
+    for (x, y) in [(1.0, 1.0), (-1.0, 1.0), (-1.0, -1.0), (1.0, -1.0)] {
+        let corner = DVec3::new(x * b, y * b, basket);
+        let at = DVec3::new(x, y, 0.0).normalize() * lr + DVec3::Z * load;
+        m.wire(at, corner, 0.07, 0.0);
+    }
+    let corners = |z: f64| {
+        vec![
+            DVec3::new(-b, -b, z),
+            DVec3::new(b, -b, z),
+            DVec3::new(b, b, z),
+            DVec3::new(-b, b, z),
+        ]
+    };
+    m.cap(&corners(0.0));
+    m.rings(&[corners(0.0), corners(basket)]);
+    out.append(m.finish());
+    (out, DVec3::new(b * 1.4, 0.0, basket * 1.2))
+}
+
+/// A dirigible's proportions.
+#[derive(Debug, Clone, Copy)]
+struct Dirigible {
+    length: f64,
+    /// The hull's greatest radius.
+    radius: f64,
+}
+
+impl Dirigible {
+    fn random(rng: &mut fastrand::Rng) -> Dirigible {
+        let length = range(rng, DIRIGIBLE_LENGTH);
+        Dirigible {
+            length,
+            radius: length * range(rng, (0.14, 0.155)),
+        }
+    }
+
+    /// The hull's radius `s` of the way from tail (0) to nose (1): a
+    /// modern blimp's, widest a little ahead of the middle, a round nose,
+    /// a longer taper to a pointed tail.
+    fn hull(&self, s: f64) -> f64 {
+        const MID: f64 = 0.55;
+        let k = if s < MID {
+            (MID - s) / MID
+        } else {
+            (s - MID) / (1.0 - MID)
+        };
+        let round = (1.0 - k.min(1.0).powi(2)).max(0.0).sqrt();
+        // The tail tapers almost straight in its last part.
+        let taper = if s < MID { round.powf(1.3) } else { round };
+        self.radius * taper
+    }
+
+    /// The point on the hull `s` of the way from tail to nose.
+    fn y(&self, s: f64) -> f64 {
+        (s - 0.5) * self.length
+    }
+}
+
+/// A modern blimp and its navigation lamps (point, colour: 0 white, 1
+/// red, 2 green): a short, fat white hull, four big tail fins in a cross,
+/// a small gondola close under the hull with windows lit after sunset and
+/// an engine on either side.  The hull's axis is at z = 0.
+fn dirigible(d: &Dirigible) -> (MeshData, Vec<(DVec3, u32)>) {
+    let mut hull = Mesh::new(HULL_SHADE);
+    const SIDES: usize = 24;
+    let section = |s: f64| -> Vec<DVec3> {
+        let r = d.hull(s).max(0.02);
+        (0..SIDES)
+            .map(|i| {
+                let a = i as f64 / SIDES as f64 * TAU;
+                DVec3::new(r * a.cos(), d.y(s), r * a.sin())
+            })
+            .collect()
+    };
+    let rings: Vec<Vec<DVec3>> = (0..=48)
+        .map(|i| section(0.005 + 0.99 * f64::from(i) / 48.0))
+        .collect();
+    hull.cap(&rings[0]);
+    hull.rings(&rings);
+    // Four square-cut fins at the tail: top, bottom, port, starboard.
+    let (root0, root1, tip0, tip1) = (0.06, 0.24, 0.06, 0.2);
+    let span = d.radius * 0.75;
+    for dir in [DVec3::Z, -DVec3::Z, DVec3::X, -DVec3::X] {
+        let root = |s: f64| DVec3::new(0.0, d.y(s), 0.0) + dir * d.hull(s) * 0.95;
+        let tip = |s: f64| DVec3::new(0.0, d.y(s), 0.0) + dir * (d.hull(root0 + 0.05) + span);
+        hull.quad([root(root0), root(root1), tip(tip1), tip(tip0)]);
+    }
+    let mut out = hull.finish();
+    // The gondola, close under the hull ahead of the middle.
+    let mut gondola = Mesh::new(GONDOLA_SHADE);
+    let (g0, g1) = (d.y(0.5), d.y(0.68));
+    let top = -d.hull(0.6) * 0.9;
+    let bottom = -d.radius * 1.22;
+    let w = d.radius * 0.22;
+    let at = |x: f64, y: f64, z: f64| DVec3::new(x, y, z);
+    let corners = |z: f64, k: f64| {
+        vec![
+            at(-w * k, g0, z),
+            at(w * k, g0, z),
+            at(w * k * 0.85, g1, z),
+            at(-w * k * 0.85, g1, z),
+        ]
+    };
+    gondola.cap(&corners(bottom, 0.9));
+    gondola.rings(&[corners(bottom, 0.9), corners(top, 1.0)]);
+    let windows = 6;
+    for side in [-1.0, 1.0] {
+        for k in 0..windows {
+            let y0 = g0 + (g1 - g0) * (0.3 + f64::from(k)) / f64::from(windows);
+            let y1 = g0 + (g1 - g0) * (0.8 + f64::from(k)) / f64::from(windows);
+            let (z0, z1) = (
+                bottom + (top - bottom) * 0.3,
+                bottom + (top - bottom) * 0.75,
+            );
+            let x = side * w * 0.97;
+            gondola.quad_blink(
+                [at(x, y0, z0), at(x, y1, z0), at(x, y1, z1), at(x, y0, z1)],
+                WINDOW_BLINK,
+            );
+        }
+    }
+    // An engine on either side at the gondola's back.
+    for side in [-1.0, 1.0] {
+        let pod = at(side * w * 1.9, g0 + (g1 - g0) * 0.1, (top + bottom) / 2.0);
+        gondola.wire(at(side * w * 0.9, pod.y, pod.z), pod, d.radius * 0.05, 0.0);
+        gondola.tube(
+            pod + DVec3::Y * d.length * 0.025,
+            pod - DVec3::Y * d.length * 0.025,
+            d.radius * 0.1,
+            8,
+            true,
+        );
+    }
+    out.append(gondola.finish());
+    let lamps = vec![
+        (at(-w * 2.0, g0, (top + bottom) / 2.0), 1),
+        (at(w * 2.0, g0, (top + bottom) / 2.0), 2),
+        (at(0.0, d.y(0.0), 0.0), 0),
+        (at(0.0, d.y(0.55), d.radius), 0),
+    ];
+    (out, lamps)
+}
+
+/// How a craft goes.
+#[derive(Debug, Clone)]
+enum Course {
+    /// Drifting along a line from `from` along `along`, `span` metres long,
+    /// starting `start` metres along and coming round again at the end.
+    Drift {
+        from: DVec2,
+        along: DVec2,
+        span: f64,
+        start: f64,
+    },
+    /// Round a circle of `radius` about `centre`, from angle `start`,
+    /// `dir` +1 anticlockwise.
+    Circle {
+        centre: DVec2,
+        radius: f64,
+        start: f64,
+        dir: f64,
+    },
+}
+
+/// One craft on its course.
+#[derive(Debug, Clone)]
+struct Flight {
+    model: usize,
+    course: Course,
+    speed: f64,
+    height: f64,
+    /// Rising and sinking: (amplitude in metres, period in seconds, phase).
+    bob: (f64, f64, f64),
+    /// A balloon's slow turn about its rope, radians a second.
+    spin: f64,
+    heading: f64,
+}
+
+/// The colour number that marks a balloon's lantern among a model's
+/// lamps.
+const HANGING: u32 = u32::MAX;
+
+/// Everything flying over a level.
+#[derive(Debug, Clone)]
+pub struct Air {
+    craft: Craft,
+    flights: Vec<Flight>,
+    /// Robur's Albatross, now and then, over the railway.
+    albatross: Option<albatross::Albatross>,
+    time: f64,
+    /// Each model's lamps, in its own frame.
+    lamps_of: Vec<Vec<(DVec3, u32)>>,
+    /// The lamps where they are now.
+    lamps: Vec<Star>,
+}
+
+impl Air {
+    /// What flies over the level whose main road is `road`, the same for
+    /// the same `seed`.
+    pub fn new(craft: Craft, road: &Road, seed: u64) -> Air {
+        let mut rng = fastrand::Rng::with_seed(seed ^ 0xA1F7);
+        let points: Vec<DVec2> = (0..256).map(|i| road.point(f64::from(i) / 256.0)).collect();
+        let centre = points.iter().copied().sum::<DVec2>() / points.len() as f64;
+        let reach = points
+            .iter()
+            .map(|p| p.distance(centre))
+            .fold(0.0, f64::max);
+        let (flights, lamps_of) = match craft {
+            Craft::Balloon => {
+                // The same models as build_models, for their lanterns.
+                let lanterns: Vec<DVec3> = (0..BALLOONS)
+                    .map(|_| {
+                        let r = range(&mut rng, ENVELOPE);
+                        balloon(r, &mut rng).1
+                    })
+                    .collect();
+                let wind = DVec2::from_angle(rng.f64() * TAU);
+                let span = 2.0 * (reach + BALLOON_BEYOND);
+                let flights = (0..BALLOONS)
+                    .map(|k| {
+                        let aside =
+                            BALLOON_ASIDE * (2.0 * (k as f64 + rng.f64()) / BALLOONS as f64 - 1.0);
+                        // Spread out along their lines, so that one is
+                        // usually near.
+                        let start =
+                            span * (k as f64 + 0.3 * rng.f64()) / BALLOONS as f64 + span * 0.25;
+                        Flight {
+                            model: k,
+                            course: Course::Drift {
+                                from: centre - wind * span / 2.0 + wind.perp() * aside,
+                                along: wind,
+                                span,
+                                start,
+                            },
+                            speed: range(&mut rng, BALLOON_SPEED),
+                            height: range(&mut rng, BALLOON_HEIGHT),
+                            bob: (
+                                range(&mut rng, (8.0, 20.0)),
+                                range(&mut rng, (60.0, 120.0)),
+                                rng.f64() * TAU,
+                            ),
+                            spin: range(&mut rng, (-0.02, 0.02)),
+                            heading: rng.f64() * TAU,
+                        }
+                    })
+                    .collect();
+                (
+                    flights,
+                    lanterns.into_iter().map(|b| vec![(b, HANGING)]).collect(),
+                )
+            }
+            Craft::Dirigible => {
+                let d = Dirigible::random(&mut rng);
+                let lamps = dirigible(&d).1;
+                let flight = Flight {
+                    model: 0,
+                    course: Course::Circle {
+                        centre,
+                        radius: reach + range(&mut rng, DIRIGIBLE_OFF),
+                        start: rng.f64() * TAU,
+                        dir: if rng.bool() { 1.0 } else { -1.0 },
+                    },
+                    speed: range(&mut rng, DIRIGIBLE_SPEED),
+                    height: range(&mut rng, DIRIGIBLE_HEIGHT),
+                    bob: (
+                        range(&mut rng, (3.0, 8.0)),
+                        range(&mut rng, (40.0, 80.0)),
+                        rng.f64() * TAU,
+                    ),
+                    spin: 0.0,
+                    heading: 0.0,
+                };
+                (vec![flight], vec![lamps])
+            }
+        };
+        let mut lamps_of = lamps_of;
+        let albatross = (craft == Craft::Balloon).then(|| {
+            let lanterns = albatross::model(0).1;
+            lamps_of.extend(
+                (0..albatross::FRAMES).map(|_| lanterns.iter().map(|&p| (p, HANGING)).collect()),
+            );
+            albatross::Albatross::new(road, seed)
+        });
+        let mut air = Air {
+            craft,
+            flights,
+            albatross,
+            time: 0.0,
+            lamps_of,
+            lamps: Vec::new(),
+        };
+        air.place_lamps();
+        air
+    }
+
+    /// Advance `dt` seconds.
+    pub fn step(&mut self, dt: f64) {
+        self.time += dt;
+        self.place_lamps();
+    }
+
+    /// The craft's navigation lamps where they are now.
+    pub fn lamps(&self) -> &[Star] {
+        &self.lamps
+    }
+
+    fn place_lamps(&mut self) {
+        let mut lamps = std::mem::take(&mut self.lamps);
+        lamps.clear();
+        for (model, pose) in self.poses() {
+            let m = crate::camera::car_model(&pose);
+            if let Some(own) = self.lamps_of.get(model) {
+                lamps.extend(own.iter().map(|&(p, c)| {
+                    let at = m.transform_point3(p);
+                    match c {
+                        HANGING => Star::lantern(at, LANTERN),
+                        c => Star::lamp(at, NAV_LAMP, c),
+                    }
+                }));
+            }
+        }
+        self.lamps = lamps;
+    }
+
+    /// Where `flight` is `time` seconds in, and which way it heads.
+    fn at(flight: &Flight, time: f64) -> (DVec2, f64) {
+        match flight.course {
+            Course::Drift {
+                from,
+                along,
+                span,
+                start,
+            } => {
+                let s = (start + flight.speed * time).rem_euclid(span);
+                (from + along * s, flight.heading + flight.spin * time)
+            }
+            Course::Circle {
+                centre,
+                radius,
+                start,
+                dir,
+            } => {
+                let a = start + dir * flight.speed * time / radius;
+                (centre + DVec2::from_angle(a) * radius, a + dir * PI / 2.0)
+            }
+        }
+    }
+
+    /// Every model to draw now: an index into [`build_models`] (the
+    /// balloons, then the Albatross's drawings) and its pose.
+    pub fn poses(&self) -> Vec<(usize, Pose)> {
+        self.flights
+            .iter()
+            .map(|f| {
+                let (at, heading) = Air::at(f, self.time);
+                let (amp, period, phase) = f.bob;
+                let wave = TAU * self.time / period + phase;
+                let mut pose = Pose {
+                    height: f.height + amp * wave.sin(),
+                    ..Pose::new(at, heading)
+                };
+                if self.craft == Craft::Dirigible {
+                    // Nosing gently up and down as it rises and sinks.
+                    pose.climb = 0.02 * wave.cos();
+                }
+                (f.model, pose)
+            })
+            .chain(self.albatross.as_ref().map(|a| {
+                let (at, heading, height, roll, frame) = a.at(self.time);
+                let pose = Pose {
+                    height,
+                    roll,
+                    ..Pose::new(at, heading)
+                };
+                (BALLOONS + frame, pose)
+            }))
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn level(name: &str) -> Level {
+        Level::builtin(name).unwrap().unwrap()
+    }
+
+    #[test]
+    fn each_open_level_gets_its_own_craft() {
+        assert_eq!(craft(&level("TrainTracks")), Some(Craft::Balloon));
+        assert_eq!(craft(&level("Overpass")), Some(Craft::Dirigible));
+        assert_eq!(craft(&level("CliffsideBeach")), Some(Craft::Dirigible));
+        assert_eq!(craft(&level("City")), None);
+        assert_eq!(craft(&level("IndustrialZone")), None);
+    }
+
+    #[test]
+    fn craft_fly_high_above_and_keep_moving() {
+        for (name, kind) in [
+            ("TrainTracks", Craft::Balloon),
+            ("Overpass", Craft::Dirigible),
+            ("CliffsideBeach", Craft::Dirigible),
+        ] {
+            for seed in [1, 7] {
+                let models = level(name).model(seed).unwrap();
+                let road = models.main_road();
+                let built = build_models(kind, seed);
+                let mut air = Air::new(kind, road, seed);
+                let start = air.poses();
+                assert!(!start.is_empty());
+                let mut minute = Vec::new();
+                for k in 0..600 {
+                    air.step(1.0);
+                    if k == 59 {
+                        minute = air.poses();
+                    }
+                    for (m, pose) in air.poses() {
+                        assert!(m < built.len(), "{name}: model {m}");
+                        assert!(pose.height > 40.0, "{name}: {} m up", pose.height);
+                    }
+                }
+                // A minute on, each has moved on at its speed.
+                for ((_, a), (_, b)) in start.iter().zip(minute) {
+                    assert!(a.position.distance(b.position) > 150.0, "{name} moves");
+                }
+                // A dirigible is out beyond the road all the way round.
+                if kind == Craft::Dirigible {
+                    let line = crate::shapes::Line::new(road);
+                    for (_, pose) in air.poses() {
+                        assert!(line.distance(pose.position) > 100.0);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_dirigible_carries_lit_windows_and_its_lamps() {
+        let mut rng = fastrand::Rng::with_seed(3);
+        let d = Dirigible::random(&mut rng);
+        let (mesh, lamps) = dirigible(&d);
+        assert!(mesh.vertices.iter().any(|v| v.blink == WINDOW_BLINK));
+        let colours: Vec<u32> = lamps.iter().map(|&(_, c)| c).collect();
+        for c in [0, 1, 2] {
+            assert!(colours.contains(&c));
+        }
+        // Red to port (-x), green to starboard.
+        for &(p, c) in &lamps {
+            match c {
+                1 => assert!(p.x < 0.0),
+                2 => assert!(p.x > 0.0),
+                _ => {}
+            }
+        }
+        let air = Air::new(
+            Craft::Dirigible,
+            level("Overpass").model(1).unwrap().main_road(),
+            1,
+        );
+        assert_eq!(air.lamps().len(), lamps.len());
+    }
+
+    #[test]
+    fn balloons_hang_their_baskets_under_striped_envelopes() {
+        for seed in [1, 7] {
+            for m in build_models(Craft::Balloon, seed)
+                .into_iter()
+                .take(BALLOONS)
+            {
+                let v = &m.opaque.vertices;
+                let low = v.iter().map(|v| v.pos[2]).fold(f32::MAX, f32::min);
+                let high = v.iter().map(|v| v.pos[2]).fold(0.0, f32::max);
+                assert!(low.abs() < 1e-3, "the basket's floor at 0: {low}");
+                assert!(high > 20.0, "the envelope's top at {high} m");
+                // Two or three stripe colours, all of them known.
+                let mut stripes: Vec<u32> = v
+                    .iter()
+                    .filter(|v| v.blink > 0.0)
+                    .map(|v| (v.blink * 255.0).round() as u32)
+                    .collect();
+                stripes.sort_unstable();
+                stripes.dedup();
+                assert!((2..=3).contains(&stripes.len()), "{stripes:?}");
+                assert!(
+                    stripes
+                        .iter()
+                        .all(|&k| (240..240 + STRIPES as u32).contains(&k))
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn each_balloon_carries_its_lantern() {
+        let road = level("TrainTracks").model(1).unwrap();
+        let air = Air::new(Craft::Balloon, road.main_road(), 1);
+        // And the Albatross's two, at its bow and stern, always aloft.
+        assert_eq!(air.lamps().len(), BALLOONS + 2);
+    }
+}

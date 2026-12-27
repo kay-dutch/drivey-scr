@@ -4,6 +4,7 @@
 //!
 //! See `HANDOFF.md` at the repository root for the design and the plan.
 
+pub mod air;
 pub mod camera;
 pub mod car;
 pub mod cargen;

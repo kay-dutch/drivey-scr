@@ -99,7 +99,7 @@ screen saver control panel open the same dialog:
   lines, gold and deep red at sunset, following the real sunrise and
   sunset for the season. It works out where the sun is from the clock
   and the time zone, never your location.
-- **Weather**: on by default, on the open-road levels. Now and then
+- **Weather and effects**: on by default, on the open-road levels. Now and then
   clouds gather, often behind the car first, so they come into view on a
   bend; at night they bring light rain, snow in a cold place's winter, or
   a storm with lightning, and by day they are white and fair. Clear

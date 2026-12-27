@@ -24,6 +24,11 @@ pub fn runs_on(level: &Level) -> bool {
     level.name == "The Indian Pacific"
 }
 
+/// How much higher than a car's the camera rides on the railway, metres,
+/// so that the eye (1 m above the ride) is level with a passing coach's
+/// windows (2.25 to 3.1 m up), as if looking out of a carriage.
+pub const EYE_LIFT: f64 = 1.7;
+
 /// The [`Vertex::blink`] value of a coach window: the silhouette by day, a
 /// warm light after sunset in the Cartoon look.
 pub const WINDOW_BLINK: f32 = 251.0 / 255.0;

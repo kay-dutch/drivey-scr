@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
+use drivey_core::air::{self, Air};
 use drivey_core::camera::{Mount, View};
 use drivey_core::car::DrivingSide;
 use drivey_core::cargen::{CarModel, build_car};
@@ -47,6 +48,13 @@ pub struct Loaded {
     pub sea: Option<Sea>,
     /// Index of the first sea model in `car_models`.
     sea_models: usize,
+    /// The balloons or the dirigible overhead.
+    pub air: Option<Air>,
+    /// Index of the first aircraft model in `car_models`.
+    air_models: usize,
+    /// The lamps on what moves, the boats' and the aircraft's, gathered
+    /// after each step.
+    lamps: Vec<drivey_core::Star>,
     side: DrivingSide,
 }
 
@@ -68,6 +76,8 @@ impl Loaded {
         if let Some(sea) = &mut self.sea {
             sea.step(dt);
         }
+        self.step_air(dt);
+        self.gather_lamps();
         self.dashboard.observe(&self.sim.car);
         self.dashboard.update(self.side);
         self.step_weather(dt);
@@ -83,6 +93,24 @@ impl Loaded {
             if let Some(sea) = &mut self.sea {
                 sea.step(1.0 / 60.0);
             }
+            self.step_air(1.0 / 60.0);
+        }
+        self.gather_lamps();
+    }
+
+    fn gather_lamps(&mut self) {
+        self.lamps.clear();
+        if let Some(sea) = &self.sea {
+            self.lamps.extend_from_slice(sea.lamps());
+        }
+        if let Some(air) = &self.air {
+            self.lamps.extend_from_slice(air.lamps());
+        }
+    }
+
+    fn step_air(&mut self, dt: f64) {
+        if let Some(air) = &mut self.air {
+            air.step(dt);
         }
     }
 
@@ -100,9 +128,10 @@ impl Loaded {
         self.trains.as_ref().map_or(&[], |t| t.smoke())
     }
 
-    /// Lights on what moves: the boats' lamps and holiday bulbs.
+    /// Lights on what moves: the boats' lamps and holiday bulbs, the
+    /// aircraft's lamps.
     pub fn lamps(&self) -> &[drivey_core::Star] {
-        self.sea.as_ref().map_or(&[], |s| s.lamps())
+        &self.lamps
     }
 
     /// Advance the weather by `dt` seconds where the car is now (done by
@@ -127,11 +156,18 @@ impl Loaded {
     }
 
     /// The camera's pose: the car's, on the road's profile, rolled by the
-    /// level's spin.
+    /// level's spin; on the railway raised to a coach window's height.
     pub fn pose(&self) -> drivey_core::camera::Pose {
+        let on_road = self.on_road(&self.sim.car);
+        let lift = if train::runs_on(&self.level) {
+            train::EYE_LIFT
+        } else {
+            0.0
+        };
         drivey_core::camera::Pose {
             roll: self.level.spin.to_radians() * self.sim.time,
-            ..self.on_road(&self.sim.car)
+            height: on_road.height + lift,
+            ..on_road
         }
     }
 
@@ -182,6 +218,12 @@ impl Loaded {
         if let Some(sea) = &self.sea {
             cars.extend(sea.poses().into_iter().map(|(model, pose)| CarInstance {
                 model: self.sea_models + model,
+                pose,
+            }));
+        }
+        if let Some(air) = &self.air {
+            cars.extend(air.poses().into_iter().map(|(model, pose)| CarInstance {
+                model: self.air_models + model,
                 pose,
             }));
         }
@@ -335,6 +377,11 @@ impl Loader {
             car_models.extend(coast::build_models(seed, water));
             Some(sea)
         });
+        let air_models = car_models.len();
+        let air = air::craft(&level).map(|craft| {
+            car_models.extend(air::build_models(craft, seed));
+            Air::new(craft, models.main_road(), seed)
+        });
         let weather = (self.weather && weather::suits(&level)).then(|| {
             // The clouds spread over the main road and well past it.
             let road = models.main_road();
@@ -370,7 +417,7 @@ impl Loader {
             triangles = models.opaque.triangle_count() + models.transparent.triangle_count(),
             "loaded"
         );
-        Ok(Loaded {
+        let mut loaded = Loaded {
             name: name.to_string(),
             level,
             models,
@@ -384,8 +431,13 @@ impl Loader {
             train_models,
             sea,
             sea_models,
+            air,
+            air_models,
+            lamps: Vec::new(),
             side: self.side,
-        })
+        };
+        loaded.gather_lamps();
+        Ok(loaded)
     }
 }
 
@@ -407,14 +459,23 @@ mod tests {
         let mut loaded = loader.load("TrainTracks", 4).unwrap();
         assert!(loaded.sim.others.is_empty());
         assert!(loaded.trains.is_some());
-        // The own car plus an engine, a tender and a coach.
-        assert_eq!(loaded.car_models.len(), 4);
-        assert!(loaded.car_instances(&View::plain(Mount::Chase)).is_empty());
+        // The camera rides at a coach window's height.
+        let lift = loaded.pose().height - loaded.on_road(&loaded.sim.car).height;
+        assert!((lift - train::EYE_LIFT).abs() < 1e-9);
+        // The own car plus an engine, a tender and a coach; then the
+        // balloons overhead.
+        let air = loaded.air_models;
+        assert_eq!(air, 4);
+        assert!(loaded.air.is_some() && loaded.car_models.len() > air);
+        let trains = |cars: Vec<CarInstance>| -> Vec<CarInstance> {
+            cars.into_iter().filter(|c| c.model < air).collect()
+        };
+        assert!(trains(loaded.car_instances(&View::plain(Mount::Chase))).is_empty());
         // The first train comes within a minute and a half, with steam.
         let mut seen = false;
         for _ in 0..90 {
             loaded.drive(1.0);
-            let cars = loaded.car_instances(&View::plain(Mount::Driver));
+            let cars = trains(loaded.car_instances(&View::plain(Mount::Driver)));
             if !cars.is_empty() {
                 assert!(cars.iter().all(|c| (1..4).contains(&c.model)));
                 assert!(!loaded.smoke().is_empty());

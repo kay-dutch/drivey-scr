@@ -1336,7 +1336,7 @@ impl SettingsSheet {
         // SAFETY: no target or action; the state is read back on save.
         let weather = unsafe {
             NSButton::checkboxWithTitle_target_action(
-                &NSString::from_str("Weather: rain, snow and storms"),
+                &NSString::from_str("Weather and effects"),
                 None,
                 None,
                 mtm,
