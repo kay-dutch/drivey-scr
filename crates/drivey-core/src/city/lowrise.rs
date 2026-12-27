@@ -11,7 +11,7 @@ use super::{Tower, WINDOW_CELL, box_windows};
 use crate::level::Cityscape;
 use crate::mesh::Scenery;
 use crate::road::Road;
-use crate::shapes::{Line, Mesh, range};
+use crate::shapes::{Line, Mesh};
 use crate::train::WINDOW_BLINK;
 
 /// The street round each block, metres.
@@ -36,9 +36,6 @@ const SHOP_MARGIN: f64 = 1.0;
 const SHOP_Z: (f64, f64) = (0.3, 1.6);
 /// The height the windows over a shopfront start from, metres.
 const ABOVE_SHOP: f64 = 3.0;
-/// The blocks' tones: a little lighter or darker block by block, so that
-/// they show apart from each other and from the towers.
-const SHADES: (f64, f64) = (0.04, 0.11);
 
 /// One building's footprint and the way its street front faces.
 struct Lot {
@@ -74,8 +71,11 @@ pub fn blocks(city: &Cityscape, road: &Road, towers: &[Tower], seed: u64) -> Sce
                     ((sy - STREET) / 2.0 / cell).floor() * cell,
                 );
                 let lots = block(c, half, tower, &mut rng);
-                let mut body = Mesh::new(range(&mut rng, SHADES));
-                let mut glass = Mesh::new(SHADES.0);
+                // The towers' own tone. (The draw that once picked a tone
+                // per block stays, so that the blocks keep their layout.)
+                rng.f64();
+                let mut body = Mesh::new(city.shade);
+                let mut glass = Mesh::new(city.shade);
                 for lot in lots {
                     let corners = [
                         lot.lo,

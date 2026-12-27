@@ -6,7 +6,7 @@ use std::time::Duration;
 use clap::{Parser, ValueEnum};
 use drivey_core::camera::Mount;
 use drivey_core::car::DrivingSide;
-use drivey_core::settings::{Look, Settings};
+use drivey_core::settings::{Look, Settings, TimeOfDay};
 
 /// Which camera mount to render from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -43,6 +43,39 @@ pub enum LookArg {
     /// Bold colours following the real sun (`time-of-day` before 0.3.8).
     #[value(alias = "time-of-day")]
     Cartoon,
+}
+
+/// The time of day the drive is set at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum TimeArg {
+    /// The real time of day.
+    Clock,
+    /// The original's dusk, each level's classic colours.
+    Original,
+    /// Just before sunrise.
+    Dawn,
+    /// The sun at its highest.
+    Midday,
+    /// The sun low in the west.
+    Sunset,
+    /// The sun just under the horizon.
+    Dusk,
+    /// The sun at its lowest.
+    Night,
+}
+
+impl From<TimeArg> for TimeOfDay {
+    fn from(t: TimeArg) -> TimeOfDay {
+        match t {
+            TimeArg::Clock => TimeOfDay::Clock,
+            TimeArg::Original => TimeOfDay::Original,
+            TimeArg::Dawn => TimeOfDay::Dawn,
+            TimeArg::Midday => TimeOfDay::Midday,
+            TimeArg::Sunset => TimeOfDay::Sunset,
+            TimeArg::Dusk => TimeOfDay::Dusk,
+            TimeArg::Night => TimeOfDay::Night,
+        }
+    }
 }
 
 impl From<LookArg> for Look {
@@ -167,6 +200,10 @@ pub struct Cli {
     /// How the drive is drawn (saved setting, default normal).
     #[arg(long, value_enum)]
     pub look: Option<LookArg>,
+
+    /// The time of day the drive is set at (saved setting, default clock).
+    #[arg(long, value_enum)]
+    pub time: Option<TimeArg>,
 
     /// Rain, snow and storms now and then, `true` or `false` (saved
     /// setting, default true).
@@ -307,6 +344,9 @@ impl Cli {
         }
         if let Some(look) = self.look {
             s.look = look.into();
+        }
+        if let Some(time) = self.time {
+            s.time = time.into();
         }
         if let Some(fps) = self.fps {
             s.fps = fps;

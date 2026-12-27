@@ -85,8 +85,6 @@ screen saver control panel open the same dialog:
 - **Speed**: 55 to 85 mph.
 - **Other cars**: none, a few, more, plenty.
 - **Driving side**: right or left.
-- **Camera, middle screen**: driver's seat, hood, or behind the car. Side
-  screens always continue the view sideways.
 - **Dashboard**: the original's gauges and steering wheel in the driver's
   view; in the Star Gate, a starship cockpit instead. Off by default.
 - **Look**: the usual dusk; Blueprint, every piece outlined in pale lines
@@ -99,6 +97,12 @@ screen saver control panel open the same dialog:
   lines, gold and deep red at sunset, following the real sunrise and
   sunset for the season. It works out where the sun is from the clock
   and the time zone, never your location.
+- **Time of day**: follow the real time, or hold one all day: Original,
+  the original's dusk in each level's classic colours with the lights on,
+  in the Cartoon look too; or dawn, midday, sunset, dusk or night, which
+  set the Cartoon look's sky and when its lights and windows come on. In
+  every look the time decides whether the weather and the stars are a
+  day's or a night's.
 - **Weather and effects**: on by default, on the open-road levels. Now and then
   clouds gather, often behind the car first, so they come into view on a
   bend; at night they bring light rain, snow in a cold place's winter, or
@@ -114,8 +118,10 @@ screen saver control panel open the same dialog:
 They live in `settings.toml`, a small text file, under
 `~/Library/Application Support/Drivey/` on the Mac (the saver keeps its
 copy in its sandbox container, which the Options sheet edits) and
-`%APPDATA%\Drivey\` on Windows. The file holds one setting the dialogs do
-not show: `fps`, 30 by default, 0 for the display's rate.
+`%APPDATA%\Drivey\` on Windows. The file holds two settings the dialogs
+do not show: `fps`, 30 by default, 0 for the display's rate; and `camera`
+for the middle screen, `"driver"` by default, or `"hood"` or `"chase"`
+(behind the car). Side screens always continue the view sideways.
 
 **Options always work on macOS.** Drivey automatically handles a macOS quirk that can prevent screen saver settings from opening, ensuring you can always access and change your options without restarting System Settings.
 

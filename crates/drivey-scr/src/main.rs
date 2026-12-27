@@ -283,11 +283,13 @@ fn main() -> Result<()> {
         settings.save().context("saving settings")?;
         return Ok(());
     }
+    drivey_gpu::clock::hold(settings.time);
     tracing::info!(
         level = settings.level,
         minutes = settings.minutes,
         side = ?settings.side,
         camera = ?settings.camera,
+        time = ?settings.time,
         speed_mph = settings.speed,
         cars = settings.cars,
         "settings"

@@ -554,6 +554,8 @@ pub struct Weather {
     place: (f64, f64),
     /// Unix seconds now.
     time: f64,
+    /// The moment the sun is held at (a chosen time of day), if any.
+    sun_time: Option<f64>,
     /// The kind of the last run seen, which its clouds keep after it.
     kind: Kind,
     wind: DVec2,
@@ -607,6 +609,7 @@ impl Weather {
             look,
             place,
             time: unix,
+            sun_time: None,
             kind: Kind::Rain,
             wind: DVec2::ZERO,
             drift: DVec3::ZERO,
@@ -633,10 +636,21 @@ impl Weather {
         w
     }
 
+    /// Judge day and night by the sun at `moment` (unix seconds) from now
+    /// on, or by the real sun for `None`; the clouds a run wants are there
+    /// at once.
+    pub fn hold_sun(&mut self, moment: Option<f64>) {
+        self.sun_time = moment;
+        let cover = self.run().map_or(0.0, |r| r.cover(self.time)) * self.cover_by_light();
+        let shade = self.cloud_shade();
+        self.field.set(cover, shade);
+    }
+
     /// How much of night it is, 0 by day to 1 once the sun is 6° under the
     /// horizon: rain and snow come only at night, like in a story.
     pub fn night(&self) -> f64 {
-        let sun = crate::sun::position(self.time, self.place.0, self.place.1);
+        let t = self.sun_time.unwrap_or(self.time);
+        let sun = crate::sun::position(t, self.place.0, self.place.1);
         1.0 - smoothstep(-6.0, 0.0, sun.elevation)
     }
 

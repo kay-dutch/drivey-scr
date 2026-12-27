@@ -6,17 +6,61 @@
 //! location services are never asked.  For renders,
 //! `DRIVEY_ZONE` (a tz name), `DRIVEY_DATE` (`2026-03-01`), `DRIVEY_HOUR`
 //! (local hour, e.g. `21.5`) and `DRIVEY_UTC_OFFSET` (hours) fix the
-//! place and the moment.
+//! place and the moment.  The chosen time of day ([`hold`]) holds the sun
+//! at a moment of today instead; the clock itself (meteors, the weather's
+//! schedule, the City's clocks) keeps running.
 
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use drivey_core::settings::TimeOfDay;
 use drivey_core::sun::{self, SunPos};
 
-/// Where the sun stands now, seen from the time zone's city.
+/// The moment the sun is held at, when a time of day is chosen.
+static HELD: Mutex<Option<f64>> = Mutex::new(None);
+/// Whether the original's time of day is chosen: the levels' classic
+/// colours.
+static CLASSIC: AtomicBool = AtomicBool::new(false);
+
+/// Hold the sun at `time` of today (or let it follow the clock), from now
+/// on.  The `DRIVEY_HOUR` of renders still wins over it.
+pub fn hold(time: TimeOfDay) {
+    let (lat, lon) = *place();
+    let offset = env("DRIVEY_UTC_OFFSET")
+        .and_then(|o| o.parse::<f64>().ok())
+        .unwrap_or_else(utc_offset_hours)
+        * 3600.0;
+    let real = real_unix();
+    let midnight = ((real + offset) / 86_400.0).floor() * 86_400.0 - offset;
+    let moment = sun::held_moment(time, midnight, lat, lon);
+    if let Ok(mut held) = HELD.lock() {
+        *held = moment;
+    }
+    CLASSIC.store(time == TimeOfDay::Original, Ordering::Relaxed);
+    tracing::info!(?time, moment, "time of day");
+}
+
+/// The moment the sun is held at, if a time of day is chosen and no
+/// render moment is fixed.
+pub fn held() -> Option<f64> {
+    if fixed().is_some() {
+        return None;
+    }
+    HELD.lock().ok().and_then(|h| *h)
+}
+
+/// Whether the original's time of day is chosen, which the Cartoon look
+/// shows in each level's classic colours.
+pub fn classic() -> bool {
+    CLASSIC.load(Ordering::Relaxed) && fixed().is_none()
+}
+
+/// Where the sun stands now, seen from the time zone's city: at the held
+/// moment, if a time of day is chosen.
 pub fn sun_now() -> SunPos {
     let (lat, lon) = *place();
-    sun::position(now_unix(), lat, lon)
+    sun::position(held().unwrap_or_else(now_unix), lat, lon)
 }
 
 /// Latitude and longitude (degrees) the sun is judged from: the time
@@ -101,13 +145,17 @@ fn place() -> &'static (f64, f64) {
     })
 }
 
-/// Seconds since 1970 (UTC), or the moment fixed by the `DRIVEY_` variables.
-fn now_unix() -> f64 {
-    static FIXED: OnceLock<Option<(Option<i64>, f64)>> = OnceLock::new();
-    let real = SystemTime::now()
+/// Seconds since 1970 (UTC), the real ones.
+fn real_unix() -> f64 {
+    SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map_or(0.0, |d| d.as_secs_f64());
-    let fixed = FIXED.get_or_init(|| {
+        .map_or(0.0, |d| d.as_secs_f64())
+}
+
+/// The day (if given) and hour fixed by the `DRIVEY_` variables, if any.
+fn fixed() -> Option<(Option<i64>, f64)> {
+    static FIXED: OnceLock<Option<(Option<i64>, f64)>> = OnceLock::new();
+    *FIXED.get_or_init(|| {
         let hour = env("DRIVEY_HOUR")?.parse::<f64>().ok()?.rem_euclid(24.0);
         let day = env("DRIVEY_DATE").and_then(|d| {
             let mut it = d.split('-').map(str::parse::<i64>);
@@ -119,8 +167,13 @@ fn now_unix() -> f64 {
             ))
         });
         Some((day, hour))
-    });
-    let Some((day, hour)) = *fixed else {
+    })
+}
+
+/// Seconds since 1970 (UTC), or the moment fixed by the `DRIVEY_` variables.
+fn now_unix() -> f64 {
+    let real = real_unix();
+    let Some((day, hour)) = fixed() else {
         return real;
     };
     let offset = env("DRIVEY_UTC_OFFSET")

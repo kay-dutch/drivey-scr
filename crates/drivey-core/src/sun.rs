@@ -112,6 +112,63 @@ pub fn civil_from_days(days: i64) -> (i64, u32, u32) {
     (year, month, day)
 }
 
+/// The moment of the day starting at `midnight` (unix seconds, local
+/// midnight) that `time` holds, seen from `lat`, `lon`: the sun 2° under
+/// the horizon rising (dawn), at its highest (midday), 2° up setting
+/// (sunset), 4° under setting (dusk), 6° under setting with every light
+/// on (the original's), or at its lowest (night).  Where the sun never
+/// crosses that height that day (near the poles), a plain hour instead:
+/// 6, 18, 19:30 or 20 o'clock.  `None` for the real time of day.
+pub fn held_moment(
+    time: crate::settings::TimeOfDay,
+    midnight: f64,
+    lat: f64,
+    lon: f64,
+) -> Option<f64> {
+    use crate::settings::TimeOfDay;
+    const STEP: f64 = 120.0;
+    let samples: Vec<(f64, f64)> = (0..=(86_400.0 / STEP) as usize)
+        .map(|i| {
+            let t = midnight + i as f64 * STEP;
+            (t, position(t, lat, lon).elevation)
+        })
+        .collect();
+    let extreme = |highest: bool| {
+        samples
+            .iter()
+            .copied()
+            .reduce(|a, b| if (b.1 > a.1) == highest { b } else { a })
+            .map(|(t, _)| t)
+    };
+    // Where the sun crosses `height`, going up or down, else `hour`.
+    let crossing = |height: f64, rising: bool, hour: f64| {
+        samples
+            .windows(2)
+            .find(|w| {
+                let (a, b) = (w[0].1 - height, w[1].1 - height);
+                if rising {
+                    a < 0.0 && b >= 0.0
+                } else {
+                    a > 0.0 && b <= 0.0
+                }
+            })
+            .map(|w| {
+                let f = (height - w[0].1) / (w[1].1 - w[0].1);
+                w[0].0 + f * STEP
+            })
+            .unwrap_or(midnight + hour * 3600.0)
+    };
+    match time {
+        TimeOfDay::Clock => None,
+        TimeOfDay::Dawn => Some(crossing(-2.0, true, 6.0)),
+        TimeOfDay::Midday => extreme(true),
+        TimeOfDay::Sunset => Some(crossing(2.0, false, 18.0)),
+        TimeOfDay::Dusk => Some(crossing(-4.0, false, 19.5)),
+        TimeOfDay::Original => Some(crossing(-6.0, false, 20.0)),
+        TimeOfDay::Night => extreme(false),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -232,5 +289,36 @@ mod tests {
         for (mo, d) in [(3, 20), (6, 21), (9, 23), (12, 21)] {
             assert!((light(mo, d) as i32 - 12 * 60).abs() < 15, "{mo}-{d}");
         }
+    }
+
+    #[test]
+    fn each_held_time_of_day_puts_the_sun_where_it_belongs() {
+        use crate::settings::TimeOfDay;
+        // London, 1 March 2026 (local midnight is UTC midnight then).
+        let midnight = days_from_civil(2026, 3, 1) as f64 * 86_400.0;
+        let (lat, lon) = (51.5, -0.13);
+        let at = |t: TimeOfDay| {
+            let m = held_moment(t, midnight, lat, lon).unwrap();
+            assert!((midnight..midnight + 86_400.0).contains(&m), "{t:?}");
+            (m, position(m, lat, lon))
+        };
+        assert!(held_moment(TimeOfDay::Clock, midnight, lat, lon).is_none());
+        let (dawn, sun) = at(TimeOfDay::Dawn);
+        assert!((sun.elevation + 2.0).abs() < 0.2 && sun.hour_angle < 0.0);
+        let (noon, sun) = at(TimeOfDay::Midday);
+        assert!(sun.elevation > 25.0 && sun.hour_angle.abs() < 2.0);
+        let (sunset, sun) = at(TimeOfDay::Sunset);
+        assert!((sun.elevation - 2.0).abs() < 0.2 && sun.hour_angle > 0.0);
+        let (dusk, sun) = at(TimeOfDay::Dusk);
+        assert!((sun.elevation + 4.0).abs() < 0.2);
+        let (original, sun) = at(TimeOfDay::Original);
+        assert!((sun.elevation + 6.0).abs() < 0.2 && original > dusk);
+        let (_, sun) = at(TimeOfDay::Night);
+        assert!(sun.elevation < -30.0);
+        assert!(dawn < noon && noon < sunset && sunset < dusk);
+        // Svalbard in midsummer: the sun never sets, so plain hours.
+        let june = days_from_civil(2026, 6, 21) as f64 * 86_400.0;
+        let original = held_moment(TimeOfDay::Original, june, 78.2, 15.6).unwrap();
+        assert_eq!(original, june + 20.0 * 3600.0);
     }
 }

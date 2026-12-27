@@ -5,11 +5,10 @@
 #![cfg(windows)]
 
 use anyhow::Result;
-use drivey_core::camera::Mount;
 use drivey_core::car::DrivingSide;
 use drivey_core::levels;
 use drivey_core::settings::{
-    CARS_CHOICES, LOOK_NAMES, LOOKS, RANDOM, SPEED_CHOICES, Settings, with_boxes,
+    CARS_CHOICES, LOOK_NAMES, LOOKS, RANDOM, SPEED_CHOICES, Settings, TIME_NAMES, TIMES, with_boxes,
 };
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
@@ -53,7 +52,7 @@ const ID_MINUTES: u16 = 101;
 const ID_SPEED: u16 = 102;
 const ID_CARS: u16 = 103;
 const ID_SIDE: u16 = 104;
-const ID_CAMERA: u16 = 105;
+const ID_TIME: u16 = 105;
 const ID_DASHBOARD: u16 = 106;
 const ID_LINK: u16 = 107;
 const ID_LOOK: u16 = 108;
@@ -66,7 +65,6 @@ const PATREON: &str = "https://patreon.com/k_dutch";
 
 /// Popup order of the enums, as on the Mac.
 const SIDES: [DrivingSide; 2] = [DrivingSide::Right, DrivingSide::Left];
-const MOUNTS: [Mount; 3] = [Mount::Driver, Mount::Hood, Mount::Chase];
 
 /// NUL-terminated UTF-16.
 fn wide(s: &str) -> Vec<u16> {
@@ -157,7 +155,7 @@ struct Dialog {
     speed: HWND,
     cars: HWND,
     side: HWND,
-    camera: HWND,
+    time: HWND,
     dashboard: HWND,
     look: HWND,
     weather: HWND,
@@ -192,7 +190,7 @@ impl Dialog {
         s.set_speed_index(pick(self.speed));
         s.set_cars_index(pick(self.cars));
         s.side = SIDES.get(pick(self.side)).copied().unwrap_or_default();
-        s.camera = MOUNTS.get(pick(self.camera)).copied().unwrap_or_default();
+        s.time = TIMES.get(pick(self.time)).copied().unwrap_or_default();
         // SAFETY: a live checkbox of this dialog.
         s.dashboard =
             unsafe { SendMessageW(self.dashboard, BM_GETCHECK, 0, 0) } as usize == CHECKED;
@@ -582,19 +580,8 @@ pub fn run(parent: Option<isize>) -> Result<bool> {
     let side_selected = SIDES.iter().position(|s| *s == settings.side).unwrap_or(0);
     let side = combo(ID_SIDE, y, &side_items, side_selected);
     y += ROW;
-    label("Camera, middle screen", y);
-    let camera_items: Vec<String> = ["Driver's seat", "Hood", "Behind the car"]
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
-    let camera_selected = MOUNTS
-        .iter()
-        .position(|m| *m == settings.camera)
-        .unwrap_or(0);
-    let camera = combo(ID_CAMERA, y, &camera_items, camera_selected);
-    y += ROW;
-    // In the same order as the macOS sheet: the dashboard right after the
-    // camera it belongs to, then the screens.
+    // In the same order as the macOS sheet: the dashboard, the look and
+    // the time of day, the weather, then the screens.
     let dashboard = child(
         "BUTTON",
         "Dashboard in the driver's view",
@@ -612,6 +599,11 @@ pub fn run(parent: Option<isize>) -> Result<bool> {
     let look_items: Vec<String> = LOOK_NAMES.iter().map(|s| s.to_string()).collect();
     let look_selected = LOOKS.iter().position(|l| *l == settings.look).unwrap_or(0);
     let look = combo(ID_LOOK, y, &look_items, look_selected);
+    y += ROW;
+    label("Time of day", y);
+    let time_items: Vec<String> = TIME_NAMES.iter().map(|s| s.to_string()).collect();
+    let time_selected = TIMES.iter().position(|t| *t == settings.time).unwrap_or(0);
+    let time = combo(ID_TIME, y, &time_items, time_selected);
     y += ROW;
     let weather = child(
         "BUTTON",
@@ -709,7 +701,7 @@ pub fn run(parent: Option<isize>) -> Result<bool> {
         speed,
         cars,
         side,
-        camera,
+        time,
         dashboard,
         look,
         weather,

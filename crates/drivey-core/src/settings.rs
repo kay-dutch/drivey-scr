@@ -75,6 +75,51 @@ pub const LOOK_NAMES: [&str; 5] = [
     "Cartoon",
 ];
 
+/// The time of day the drive is set at: the real one, or a moment of
+/// today held all the time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TimeOfDay {
+    /// The real time of day, the sun where it stands now.
+    #[default]
+    Clock,
+    /// The original's: dusk with the lights on, in each level's classic
+    /// colours, whatever the look.
+    Original,
+    /// Just before sunrise.
+    Dawn,
+    /// The sun at its highest.
+    Midday,
+    /// The sun low in the west.
+    Sunset,
+    /// The sun just under the horizon, the lights coming on.
+    Dusk,
+    /// The sun at its lowest.
+    Night,
+}
+
+/// The times of day in dialog order.
+pub const TIMES: [TimeOfDay; 7] = [
+    TimeOfDay::Clock,
+    TimeOfDay::Original,
+    TimeOfDay::Dawn,
+    TimeOfDay::Midday,
+    TimeOfDay::Sunset,
+    TimeOfDay::Dusk,
+    TimeOfDay::Night,
+];
+
+/// What the dialogs call the times of day, in [`TIMES`] order.
+pub const TIME_NAMES: [&str; 7] = [
+    "Follow the real time",
+    "Original",
+    "Dawn",
+    "Midday",
+    "Sunset",
+    "Dusk",
+    "Night",
+];
+
 /// Which of the `connected` screens (left to right) run the saver: their
 /// switches (a screen past the end of `switches` is on), and when none of
 /// them is on, the first.  Ticked screens need not be connected now ("2
@@ -116,8 +161,10 @@ pub struct Settings {
     /// Which side of the road the car keeps to.
     pub side: DrivingSide,
     /// Camera mount on the middle screen (its neighbours continue the
-    /// view sideways).
+    /// view sideways); not in the dialogs, only in the file.
     pub camera: Mount,
+    /// The time of day the drive is set at.
+    pub time: TimeOfDay,
     /// Cruise speed, mph, on the usual levels.
     pub speed: f32,
     /// Other cars on the road.
@@ -146,6 +193,7 @@ impl Default for Settings {
             minutes: 3.0,
             side: DrivingSide::Right,
             camera: Mount::Driver,
+            time: TimeOfDay::Clock,
             speed: 70.0,
             cars: 8,
             dashboard: false,
@@ -411,6 +459,18 @@ mod tests {
         assert_eq!(Settings::parse(&text).unwrap(), s);
         let s = Settings::parse("camera = \"hood\"\nfuture_option = 3\n").unwrap();
         assert_eq!(s.camera, Mount::Hood);
+        assert_eq!(s.time, TimeOfDay::Clock);
+        for t in TIMES {
+            let s = Settings {
+                time: t,
+                ..Settings::default()
+            };
+            assert_eq!(Settings::parse(&s.to_toml().unwrap()).unwrap(), s);
+        }
+        assert_eq!(
+            Settings::parse("time = \"dusk\"").unwrap().time,
+            TimeOfDay::Dusk
+        );
         assert_eq!(s.level, DEFAULT_LEVEL);
         assert!(!s.is_random());
         assert_eq!(s.level_names(), vec![DEFAULT_LEVEL.to_string()]);
@@ -532,6 +592,7 @@ mod tests {
         assert_eq!(d.minutes, 3.0);
         assert_eq!(d.side, DrivingSide::Right);
         assert_eq!(d.camera, Mount::Driver);
+        assert_eq!(d.time, TimeOfDay::Clock);
         assert_eq!(d.speed, 70.0);
         assert_eq!(d.cars, 8);
         assert!(!d.dashboard);

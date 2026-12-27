@@ -1366,7 +1366,7 @@ impl Renderer {
             draw(&mut pass, &scene.water, at.water);
             // Drivey.js hides the sky only from the aerial and satellite
             // mounts, which a screensaver does not use.
-            let sky = if frame.look == Look::Cartoon && scene.open_sky {
+            let sky = if cartoon_colours(scene, frame) {
                 &scene.cartoon_sky
             } else {
                 &scene.sky
@@ -1679,7 +1679,7 @@ fn palette(scene: &Scene, frame: &Frame<'_>, part: Part) -> (Tints, [f32; 3]) {
     let (tints, background) = look_palette(scene, frame, part);
     match frame.weather {
         Some(w) if !outlined(frame.look) && (w.overcast > 0.0 || w.flash > 0.0) => {
-            let ground = if scene.sea && frame.look == Look::Cartoon {
+            let ground = if scene.sea && cartoon_colours(scene, frame) {
                 // The water under the same clouds as everything else.
                 let water = Tints {
                     dark: background,
@@ -1709,10 +1709,18 @@ const PAINT_NIGHT: f32 = 0.45;
 /// an open sky, day and night (darker at night, see [`paint_light`]),
 /// none otherwise.
 fn paint_amount(scene: &Scene, frame: &Frame<'_>) -> f32 {
-    if frame.look != Look::Cartoon || !scene.open_sky {
+    if !cartoon_colours(scene, frame) {
         return 0.0;
     }
     PAINT_MIX
+}
+
+/// Whether `frame` takes the Cartoon look's sky colours: under an open
+/// sky, unless the original's time of day is chosen, which keeps each
+/// level's classic colours (its lights, windows and balloons still as in
+/// the Cartoon look).
+fn cartoon_colours(scene: &Scene, frame: &Frame<'_>) -> bool {
+    frame.look == Look::Cartoon && scene.open_sky && !crate::clock::classic()
 }
 
 /// How bright road paint is: 1 by day, easing down through sunset to
@@ -1832,7 +1840,7 @@ fn water_tints(light: [f32; 3], elevation: f32) -> Tints {
 /// the tunnel and the fantasy levels keep their own colours; where the
 /// land keeps its own colour, only the sky takes the sky's.
 fn look_palette(scene: &Scene, frame: &Frame<'_>, part: Part) -> (Tints, [f32; 3]) {
-    if frame.look == Look::Cartoon && scene.open_sky {
+    if cartoon_colours(scene, frame) {
         let sun = crate::clock::sun_now();
         let (sky, light) = day_light(sun);
         let full = if part == Part::Rock {

@@ -432,10 +432,12 @@ impl Loader {
                 .iter()
                 .map(|p| p.distance(center))
                 .fold(0.0, f64::max);
-            Weather::new(
+            let mut w = Weather::new(
                 center,
                 reach,
-                if self.look == Look::Cartoon {
+                // The original's time keeps the level's classic colours,
+                // its clouds too.
+                if self.look == Look::Cartoon && !crate::clock::classic() {
                     weather::CloudLook::in_cartoon()
                 } else {
                     weather::CloudLook::of(&level)
@@ -445,7 +447,9 @@ impl Loader {
                 crate::clock::place_now(),
                 crate::clock::snows_now(),
                 forced_weather(),
-            )
+            );
+            w.hold_sun(crate::clock::held());
+            w
         });
         tracing::info!(
             level = %level.name,

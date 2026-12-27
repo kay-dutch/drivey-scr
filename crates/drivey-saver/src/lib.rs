@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 use drivey_core::camera::{Mount, Panorama, ScreenRole};
 use drivey_core::car::DrivingSide;
-use drivey_core::settings::{DEFAULT_LEVEL, LOOK_NAMES, LOOKS, RANDOM};
+use drivey_core::settings::{DEFAULT_LEVEL, LOOK_NAMES, LOOKS, RANDOM, TIME_NAMES, TIMES};
 use drivey_core::{Schedule, Settings, levels};
 use drivey_gpu::{DUMP_FORMAT, Frame, Gpu, Loaded, Loader, Offscreen, Renderer, Scene};
 use objc2::rc::{Allocated, Retained};
@@ -176,11 +176,13 @@ static DRIVE: Mutex<Option<Arc<Mutex<Drive>>>> = Mutex::new(None);
 
 impl Drive {
     fn new(is_preview: bool, settings: Settings) -> Result<Drive> {
+        drivey_gpu::clock::hold(settings.time);
         tracing::info!(
             level = settings.level,
             minutes = settings.minutes,
             side = ?settings.side,
             camera = ?settings.camera,
+            time = ?settings.time,
             speed_mph = settings.speed,
             cars = settings.cars,
             dashboard = settings.dashboard,
@@ -1070,7 +1072,6 @@ fn settings_stamp() -> Option<std::time::SystemTime> {
 
 /// Dialog choices for the enums, in popup order.
 const SIDES: [DrivingSide; 2] = [DrivingSide::Right, DrivingSide::Left];
-const MOUNTS: [Mount; 3] = [Mount::Driver, Mount::Hood, Mount::Chase];
 
 /// `DeepDarkNight` → `Deep Dark Night`.
 fn pretty(name: &str) -> String {
@@ -1096,7 +1097,7 @@ struct SheetIvars {
     level: Retained<NSPopUpButton>,
     minutes: Retained<NSPopUpButton>,
     side: Retained<NSPopUpButton>,
-    camera: Retained<NSPopUpButton>,
+    time: Retained<NSPopUpButton>,
     speed: Retained<NSPopUpButton>,
     cars: Retained<NSPopUpButton>,
     dashboard: Retained<NSButton>,
@@ -1290,18 +1291,6 @@ impl SettingsSheet {
             &strings(&["Right", "Left"]),
             SIDES.iter().position(|&s| s == settings.side).unwrap_or(0) as isize,
         );
-        y -= 40.0;
-        label("Camera, middle screen", 20.0, y + 3.0, 160.0);
-        let camera = popup(
-            180.0,
-            y,
-            240.0,
-            &strings(&["Driver's seat", "Hood", "Behind the car"]),
-            MOUNTS
-                .iter()
-                .position(|&m| m == settings.camera)
-                .unwrap_or(0) as isize,
-        );
         y -= 34.0;
         // SAFETY: no target or action; the state is read back on save.
         let dashboard = unsafe {
@@ -1331,6 +1320,15 @@ impl SettingsSheet {
             240.0,
             &strings(&LOOK_NAMES),
             LOOKS.iter().position(|&l| l == settings.look).unwrap_or(0) as isize,
+        );
+        y -= 40.0;
+        label("Time of day", 20.0, y + 3.0, 160.0);
+        let time = popup(
+            180.0,
+            y,
+            240.0,
+            &strings(&TIME_NAMES),
+            TIMES.iter().position(|&t| t == settings.time).unwrap_or(0) as isize,
         );
         y -= 34.0;
         // SAFETY: no target or action; the state is read back on save.
@@ -1407,7 +1405,7 @@ impl SettingsSheet {
             level,
             minutes,
             side,
-            camera,
+            time,
             speed,
             cars,
             dashboard,
@@ -1491,7 +1489,9 @@ impl SettingsSheet {
                     .map_or_else(|| DEFAULT_LEVEL.to_string(), |s| s.to_string()),
             },
             side: SIDES.get(index(&iv.side)).copied().unwrap_or_default(),
-            camera: MOUNTS.get(index(&iv.camera)).copied().unwrap_or_default(),
+            time: TIMES.get(index(&iv.time)).copied().unwrap_or_default(),
+            // Not in the sheet: kept from the file.
+            camera: Settings::load().camera,
             dashboard: iv.dashboard.state() == NSControlStateValueOn,
             look: LOOKS.get(index(&iv.look)).copied().unwrap_or_default(),
             weather: iv.weather.state() == NSControlStateValueOn,
