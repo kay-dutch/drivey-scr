@@ -49,7 +49,7 @@ pub struct Loaded {
     pub sea: Option<Sea>,
     /// Index of the first sea model in `car_models`.
     sea_models: usize,
-    /// The balloons or the dirigible overhead.
+    /// The aircraft overhead.
     pub air: Option<Air>,
     /// Index of the first aircraft model in `car_models`.
     air_models: usize,

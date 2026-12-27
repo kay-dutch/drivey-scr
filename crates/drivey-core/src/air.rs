@@ -1,8 +1,7 @@
 //! Aircraft over the open levels: 19th-century balloons in their gores'
 //! colours drifting with the wind over the railway, with Robur's
 //! Albatross; modern hot-air balloons in bright colours drifting over the
-//! coast road and Overpass, with a blimp cruising round above them; a
-//! helicopter and airliners over the City.  Posed like cars (see [`crate::camera::car_model`]):
+//! coast road and Overpass; a helicopter and airliners over the City.  Posed like cars (see [`crate::camera::car_model`]):
 //! model +y forward, +x starboard, +z up, at the pose's height.
 
 mod albatross;
@@ -17,7 +16,6 @@ use crate::cargen::CarModel;
 use crate::mesh::{MeshData, Star, Vertex};
 use crate::road::Road;
 use crate::shapes::{Mesh, range};
-use crate::train::WINDOW_BLINK;
 use crate::{Level, camera::Pose};
 
 /// What flies over a level.
@@ -25,8 +23,8 @@ use crate::{Level, camera::Pose};
 pub enum Craft {
     /// 19th-century balloons drifting with the wind: the railway.
     Balloon,
-    /// Modern hot-air balloons drifting with the wind and a blimp
-    /// cruising round above them: the coast road and Overpass.
+    /// Modern hot-air balloons drifting with the wind: the coast road and
+    /// Overpass.
     HotAir,
     /// A helicopter circling the towers and now and then an airliner high
     /// over them: the City.
@@ -52,11 +50,6 @@ pub fn craft(level: &Level) -> Option<Craft> {
 const BALLOON_SHADE: f64 = 0.07;
 /// Size of the lantern hanging at a balloon's basket, metres.
 const LANTERN: f32 = 0.9;
-/// Shades of a dirigible: a white hull and fins, an off-white gondola
-/// and engines.
-const HULL_SHADE: f64 = 0.9;
-const GONDOLA_SHADE: f64 = 0.75;
-
 /// How many balloons drift over the railway, their envelopes' radius,
 /// metres, how high (under the level's own clouds), how fast, and how far
 /// beyond the railway they go
@@ -69,20 +62,8 @@ const BALLOON_BEYOND: f64 = 2000.0;
 /// How far to the side of the railway's centre the balloons' lines pass.
 const BALLOON_ASIDE: f64 = 400.0;
 
-/// A dirigible's length, metres; how far beyond the road it cruises round,
-/// how high, how fast.
-const DIRIGIBLE_LENGTH: (f64, f64) = (55.0, 80.0);
-const DIRIGIBLE_OFF: (f64, f64) = (60.0, 110.0);
-const DIRIGIBLE_HEIGHT: (f64, f64) = (150.0, 165.0);
-const DIRIGIBLE_SPEED: (f64, f64) = (9.0, 14.0);
-/// Over how long a stretch of road the dirigible swings out and in, and
-/// how much its way's bends are smoothed, metres; the spacing of its
-/// way's points.
-const DIRIGIBLE_SWAY: f64 = 1500.0;
-const DIRIGIBLE_SMOOTH: f64 = 60.0;
-const DIRIGIBLE_STEP: f64 = 5.0;
-/// Modern hot-air balloons: how high their baskets float, metres (below
-/// the dirigible, above the coast's cliff), and how far they rise and sink.
+/// Modern hot-air balloons: how high their baskets float, metres (above
+/// the coast's cliff), and how far they rise and sink.
 const HOT_AIR_HEIGHT: (f64, f64) = (45.0, 95.0);
 const HOT_AIR_BOB: (f64, f64) = (3.0, 6.0);
 /// How far past the level's edge their lines run, and how far either side
@@ -97,8 +78,8 @@ const OUT_OF_SIGHT: f64 = 2500.0;
 const NAV_LAMP: f32 = 2.5;
 
 /// The models [`Air`] poses for `craft`, picked by `seed`: one for each
-/// balloon and the Albatross's drawings; each hot-air balloon and the
-/// dirigible; or the City's aircraft.
+/// balloon and the Albatross's drawings; each hot-air balloon, then each
+/// lit by its burner; or the City's aircraft.
 pub fn build_models(craft: Craft, seed: u64) -> Vec<CarModel> {
     let mut rng = fastrand::Rng::with_seed(seed ^ 0xA1F7);
     let solid = |opaque| CarModel {
@@ -117,8 +98,7 @@ pub fn build_models(craft: Craft, seed: u64) -> Vec<CarModel> {
             }))
             .collect(),
         Craft::HotAir => {
-            // The balloons, the dirigible, then the balloons lit by their
-            // burners.
+            // The balloons, then the same lit by their burners.
             let (plain, lit): (Vec<CarModel>, Vec<CarModel>) = (0..BALLOONS)
                 .map(|_| {
                     let r = hot_air::radius(&mut rng);
@@ -126,10 +106,7 @@ pub fn build_models(craft: Craft, seed: u64) -> Vec<CarModel> {
                     (solid(plain), solid(lit))
                 })
                 .unzip();
-            let mut models = plain;
-            models.push(solid(dirigible(&Dirigible::random(&mut rng)).0));
-            models.extend(lit);
-            models
+            plain.into_iter().chain(lit).collect()
         }
         Craft::City => skyline::models()
             .into_iter()
@@ -393,147 +370,17 @@ fn balloon(r: f64, rng: &mut fastrand::Rng) -> (MeshData, DVec3) {
     (out, DVec3::new(b * 1.4, 0.0, basket * 1.2))
 }
 
-/// A dirigible's proportions.
-#[derive(Debug, Clone, Copy)]
-struct Dirigible {
-    length: f64,
-    /// The hull's greatest radius.
-    radius: f64,
-}
-
-impl Dirigible {
-    fn random(rng: &mut fastrand::Rng) -> Dirigible {
-        let length = range(rng, DIRIGIBLE_LENGTH);
-        Dirigible {
-            length,
-            radius: length * range(rng, (0.14, 0.155)),
-        }
-    }
-
-    /// The hull's radius `s` of the way from tail (0) to nose (1): a
-    /// modern blimp's, widest a little ahead of the middle, a round nose,
-    /// a longer taper to a pointed tail.
-    fn hull(&self, s: f64) -> f64 {
-        const MID: f64 = 0.55;
-        let k = if s < MID {
-            (MID - s) / MID
-        } else {
-            (s - MID) / (1.0 - MID)
-        };
-        let round = (1.0 - k.min(1.0).powi(2)).max(0.0).sqrt();
-        // The tail tapers almost straight in its last part.
-        let taper = if s < MID { round.powf(1.3) } else { round };
-        self.radius * taper
-    }
-
-    /// The point on the hull `s` of the way from tail to nose.
-    fn y(&self, s: f64) -> f64 {
-        (s - 0.5) * self.length
-    }
-}
-
-/// A modern blimp and its navigation lamps (point, colour: 0 white, 1
-/// red, 2 green): a short, fat white hull, four big tail fins in a cross,
-/// a small gondola close under the hull with windows lit after sunset and
-/// an engine on either side.  The hull's axis is at z = 0.
-fn dirigible(d: &Dirigible) -> (MeshData, Vec<(DVec3, u32)>) {
-    let mut hull = Mesh::new(HULL_SHADE);
-    const SIDES: usize = 24;
-    let section = |s: f64| -> Vec<DVec3> {
-        let r = d.hull(s).max(0.02);
-        (0..SIDES)
-            .map(|i| {
-                let a = i as f64 / SIDES as f64 * TAU;
-                DVec3::new(r * a.cos(), d.y(s), r * a.sin())
-            })
-            .collect()
-    };
-    let rings: Vec<Vec<DVec3>> = (0..=48)
-        .map(|i| section(0.005 + 0.99 * f64::from(i) / 48.0))
-        .collect();
-    hull.cap(&rings[0]);
-    hull.rings(&rings);
-    // Four square-cut fins at the tail: top, bottom, port, starboard.
-    let (root0, root1, tip0, tip1) = (0.06, 0.24, 0.06, 0.2);
-    let span = d.radius * 0.75;
-    for dir in [DVec3::Z, -DVec3::Z, DVec3::X, -DVec3::X] {
-        let root = |s: f64| DVec3::new(0.0, d.y(s), 0.0) + dir * d.hull(s) * 0.95;
-        let tip = |s: f64| DVec3::new(0.0, d.y(s), 0.0) + dir * (d.hull(root0 + 0.05) + span);
-        hull.quad([root(root0), root(root1), tip(tip1), tip(tip0)]);
-    }
-    let mut out = hull.finish();
-    // The gondola, close under the hull ahead of the middle.
-    let mut gondola = Mesh::new(GONDOLA_SHADE);
-    let (g0, g1) = (d.y(0.5), d.y(0.68));
-    let top = -d.hull(0.6) * 0.9;
-    let bottom = -d.radius * 1.22;
-    let w = d.radius * 0.22;
-    let at = |x: f64, y: f64, z: f64| DVec3::new(x, y, z);
-    let corners = |z: f64, k: f64| {
-        vec![
-            at(-w * k, g0, z),
-            at(w * k, g0, z),
-            at(w * k * 0.85, g1, z),
-            at(-w * k * 0.85, g1, z),
-        ]
-    };
-    gondola.cap(&corners(bottom, 0.9));
-    gondola.rings(&[corners(bottom, 0.9), corners(top, 1.0)]);
-    let windows = 6;
-    for side in [-1.0, 1.0] {
-        for k in 0..windows {
-            let y0 = g0 + (g1 - g0) * (0.3 + f64::from(k)) / f64::from(windows);
-            let y1 = g0 + (g1 - g0) * (0.8 + f64::from(k)) / f64::from(windows);
-            let (z0, z1) = (
-                bottom + (top - bottom) * 0.3,
-                bottom + (top - bottom) * 0.75,
-            );
-            let x = side * w * 0.97;
-            gondola.quad_blink(
-                [at(x, y0, z0), at(x, y1, z0), at(x, y1, z1), at(x, y0, z1)],
-                WINDOW_BLINK,
-            );
-        }
-    }
-    // An engine on either side at the gondola's back.
-    for side in [-1.0, 1.0] {
-        let pod = at(side * w * 1.9, g0 + (g1 - g0) * 0.1, (top + bottom) / 2.0);
-        gondola.wire(at(side * w * 0.9, pod.y, pod.z), pod, d.radius * 0.05, 0.0);
-        gondola.tube(
-            pod + DVec3::Y * d.length * 0.025,
-            pod - DVec3::Y * d.length * 0.025,
-            d.radius * 0.1,
-            8,
-            true,
-        );
-    }
-    out.append(gondola.finish());
-    let lamps = vec![
-        (at(-w * 2.0, g0, (top + bottom) / 2.0), 1),
-        (at(w * 2.0, g0, (top + bottom) / 2.0), 2),
-        (at(0.0, d.y(0.0), 0.0), 0),
-        (at(0.0, d.y(0.55), d.radius), 0),
-    ];
-    (out, lamps)
-}
-
-/// How a craft goes.
+/// How a balloon goes: drifting along a line from `from` along `along`,
+/// `span` metres long, starting `start` metres along; past the end it
+/// drifts on until out of sight, then comes round again from the start
+/// once that is out of sight too, `shift` metres back.
 #[derive(Debug, Clone)]
-enum Course {
-    /// Drifting along a line from `from` along `along`, `span` metres long,
-    /// starting `start` metres along; past the end it drifts on until out
-    /// of sight, then comes round again from the start once that is out of
-    /// sight too, `shift` metres back.
-    Drift {
-        from: DVec2,
-        along: DVec2,
-        span: f64,
-        start: f64,
-        shift: f64,
-    },
-    /// Backwards round `way` (against the viewer), from `start` metres
-    /// round it.
-    Beside { way: Way, start: f64 },
+struct Course {
+    from: DVec2,
+    along: DVec2,
+    span: f64,
+    start: f64,
+    shift: f64,
 }
 
 /// One craft on its course.
@@ -574,7 +421,7 @@ fn drift(
             let start = span * (k as f64 + 0.3 * rng.f64()) / BALLOONS as f64 + span * 0.25;
             Flight {
                 model: k,
-                course: Course::Drift {
+                course: Course {
                     from: centre - wind * span / 2.0 + wind.perp() * aside,
                     along: wind,
                     span,
@@ -590,32 +437,6 @@ fn drift(
             }
         })
         .collect()
-}
-
-/// The dirigible's way round the loop `road`: out beside it on the loop's
-/// outside (the sea's side on the coast), swinging nearer and farther.
-fn beside(road: &Road, rng: &mut fastrand::Rng) -> Way {
-    let length = road.length().max(1.0);
-    let n = ((length / DIRIGIBLE_STEP) as usize).max(16);
-    let points: Vec<DVec2> = (0..n).map(|i| road.point(i as f64 / n as f64)).collect();
-    // Twice the loop's signed area: negative when it runs clockwise, its
-    // outside then on its left (the normal's side).
-    let area: f64 = points
-        .iter()
-        .zip(points.iter().cycle().skip(1))
-        .map(|(a, b)| a.perp_dot(*b))
-        .sum();
-    let out = if area < 0.0 { 1.0 } else { -1.0 };
-    let sway = rng.f64() * TAU;
-    let raw: Vec<DVec2> = (0..n)
-        .map(|i| {
-            let t = i as f64 / n as f64;
-            let k = 0.5 + 0.5 * (t * length / DIRIGIBLE_SWAY * TAU + sway).sin();
-            let off = DIRIGIBLE_OFF.0 + (DIRIGIBLE_OFF.1 - DIRIGIBLE_OFF.0) * k;
-            points[i] + road.normal(t) * out * off
-        })
-        .collect();
-    Way::new(&raw, ((DIRIGIBLE_SMOOTH / DIRIGIBLE_STEP) as usize).max(1))
 }
 
 /// The colour number that marks a balloon's lantern among a model's
@@ -688,8 +509,7 @@ impl Air {
                 )
             }
             Craft::HotAir => {
-                // The same models as build_models, for their burners and
-                // the dirigible's proportions.
+                // The same models as build_models, for their burners.
                 // No lamps on a balloon as it is; its burner's flame on it
                 // lit by the burner.
                 let flames: Vec<DVec3> = (0..BALLOONS)
@@ -698,11 +518,9 @@ impl Air {
                         hot_air::balloon(r, &mut rng).2
                     })
                     .collect();
-                let d = Dirigible::random(&mut rng);
                 let mut lamps = vec![Vec::new(); BALLOONS];
-                lamps.push(dirigible(&d).1);
                 lamps.extend(flames.into_iter().map(|f| vec![(f, BURNER)]));
-                let mut flights = drift(
+                let flights = drift(
                     &mut rng,
                     centre,
                     reach,
@@ -710,22 +528,6 @@ impl Air {
                     HOT_AIR_HEIGHT,
                     HOT_AIR_BOB,
                 );
-                let way = beside(road, &mut rng);
-                let start = rng.f64() * way.length();
-                flights.push(Flight {
-                    model: BALLOONS,
-                    course: Course::Beside { way, start },
-                    speed: range(&mut rng, DIRIGIBLE_SPEED),
-                    height: range(&mut rng, DIRIGIBLE_HEIGHT),
-                    bob: (
-                        range(&mut rng, (2.0, 4.0)),
-                        range(&mut rng, (40.0, 80.0)),
-                        rng.f64() * TAU,
-                    ),
-                    spin: 0.0,
-                    heading: 0.0,
-                    gone: false,
-                });
                 (flights, lamps)
             }
             Craft::City => (Vec::new(), Vec::new()),
@@ -777,16 +579,13 @@ impl Air {
             eye.is_none_or(|(at, look)| (p - at).dot(look) < 0.0 || p.distance(at) > OUT_OF_SIGHT)
         };
         for f in &mut self.flights {
-            let Course::Drift {
+            let Course {
                 from,
                 along,
                 span,
                 start,
                 ref mut shift,
-            } = f.course
-            else {
-                continue;
-            };
+            } = f.course;
             let s = start + f.speed * self.time - *shift;
             if !f.gone && s > span && hidden(from + along * s) {
                 f.gone = true;
@@ -833,19 +632,9 @@ impl Air {
 
     /// Where `flight` is `time` seconds in, and which way it heads.
     fn at(flight: &Flight, time: f64) -> (DVec2, f64) {
-        match flight.course {
-            Course::Drift {
-                from,
-                along,
-                start,
-                shift,
-                ..
-            } => {
-                let s = start + flight.speed * time - shift;
-                (from + along * s, flight.heading + flight.spin * time)
-            }
-            Course::Beside { ref way, start } => way.place(start - flight.speed * time),
-        }
+        let c = &flight.course;
+        let s = c.start + flight.speed * time - c.shift;
+        (c.from + c.along * s, flight.heading + flight.spin * time)
     }
 
     /// Every model to draw now: an index into [`build_models`] and its
@@ -867,22 +656,17 @@ impl Air {
                 let (at, heading) = Air::at(f, self.time);
                 let (amp, period, phase) = f.bob;
                 let wave = TAU * self.time / period + phase;
-                let mut pose = Pose {
+                let pose = Pose {
                     height: f.height + amp * wave.sin(),
                     ..Pose::new(at, heading)
                 };
                 let mut model = f.model;
                 let mut glow = 0.0;
                 if self.craft == Craft::HotAir {
-                    if model == BALLOONS {
-                        // Nosing gently up and down as it rises and sinks.
-                        pose.climb = 0.02 * wave.cos();
-                    } else {
-                        glow = hot_air::burner(model, self.time) as f32;
-                        if glow > 0.0 {
-                            // Lit by its burner while it fires.
-                            model += BALLOONS + 1;
-                        }
+                    glow = hot_air::burner(model, self.time) as f32;
+                    if glow > 0.0 {
+                        // Lit by its burner while it fires.
+                        model += BALLOONS;
                     }
                 }
                 (model, pose, glow)
@@ -957,27 +741,11 @@ mod tests {
                 for ((_, a), (_, b)) in start.iter().zip(minute) {
                     assert!(a.position.distance(b.position) > 150.0, "{name} moves");
                 }
-                // The dirigible keeps beside the road all the way round,
-                // above the balloons.
-                // (Overpass's road crosses itself, so there it passes over
-                // the road now and then, high above.)
+                // The hot-air balloons float low, under the clouds.
                 if kind == Craft::HotAir {
-                    let line = crate::shapes::Line::new(road);
-                    let mut aside = 0;
-                    for _ in 0..200 {
-                        air.step(7.0);
-                        for (m, pose) in air.poses() {
-                            if m == BALLOONS {
-                                let off = line.distance(pose.position);
-                                assert!(off < 150.0, "{name}: {off} m off");
-                                aside += usize::from(off > 30.0);
-                                assert!(pose.height > 140.0);
-                            } else {
-                                assert!(pose.height < 105.0);
-                            }
-                        }
+                    for (_, pose) in air.poses() {
+                        assert!(pose.height < 105.0);
                     }
-                    assert!(aside > 180, "{name}: beside the road {aside} of 200");
                 }
             }
         }
@@ -1031,37 +799,22 @@ mod tests {
     }
 
     #[test]
-    fn a_dirigible_carries_lit_windows_and_its_lamps() {
-        let mut rng = fastrand::Rng::with_seed(3);
-        let d = Dirigible::random(&mut rng);
-        let (mesh, lamps) = dirigible(&d);
-        assert!(mesh.vertices.iter().any(|v| v.blink == WINDOW_BLINK));
-        let colours: Vec<u32> = lamps.iter().map(|&(_, c)| c).collect();
-        for c in [0, 1, 2] {
-            assert!(colours.contains(&c));
-        }
-        // Red to port (-x), green to starboard.
-        for &(p, c) in &lamps {
-            match c {
-                1 => assert!(p.x < 0.0),
-                2 => assert!(p.x > 0.0),
-                _ => {}
-            }
-        }
+    fn hot_air_balloons_carry_only_their_burners_flames() {
         let mut air = Air::new(
             Craft::HotAir,
             level("Overpass").model(1).unwrap().main_road(),
             1,
         );
-        // Its lamps, and now and then a burner's flame.
+        // Now and then a burner's flame, nothing else.
         let mut flames = 0;
         for _ in 0..600 {
             air.step(1.0);
             let n = air.lamps().len();
-            assert!((lamps.len()..=lamps.len() + BALLOONS).contains(&n));
-            flames += n - lamps.len();
+            assert!(n <= BALLOONS);
+            flames += n;
         }
         assert!(flames > 100, "{flames}");
+        assert_eq!(build_models(Craft::HotAir, 1).len(), 2 * BALLOONS);
     }
 
     #[test]
