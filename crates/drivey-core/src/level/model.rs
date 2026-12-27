@@ -792,8 +792,10 @@ pub(super) fn model(level: &Level, seed: u64) -> Result<Models, LevelError> {
     let mut stars: Vec<Star> = Vec::new();
     let mut cloud_models: Vec<Model> = Vec::new();
     let mut bulbs = lights::Bulbs::default();
-    // The cityscape's towers, for the City's windows and rooftops.
+    // The cityscape's towers, for the City's windows and rooftops, and the
+    // cityscape itself, for its low-rise blocks.
     let mut towers: Vec<crate::city::Tower> = Vec::new();
+    let mut cityscape: Option<&Cityscape> = None;
     for (item, modelled) in level.items.iter().zip(parallel) {
         match (item, modelled) {
             (_, Some(result)) => {
@@ -810,6 +812,7 @@ pub(super) fn model(level: &Level, seed: u64) -> Result<Models, LevelError> {
             }
             (Item::Cityscape(city), None) => {
                 let m = model_cityscape(city, &roads, &mut rng)?;
+                cityscape = Some(city);
                 lights::lights(level, item, &m, &mut bulbs);
                 for model in &m {
                     for polygon in model.groups.iter().flatten() {
@@ -867,6 +870,13 @@ pub(super) fn model(level: &Level, seed: u64) -> Result<Models, LevelError> {
             opaque.append(mesh);
         }
         stars.extend(scenery.lanterns);
+        if let Some(city) = cityscape {
+            let road = roads.road(&city.road)?;
+            for mut mesh in crate::city::blocks(city, road, &towers, seed).meshes {
+                mesh.set_id(ids.next().unwrap_or(0));
+                opaque.append(mesh);
+            }
+        }
     }
     if crate::coast::runs_on(level) {
         let scenery = crate::coast::scenery(roads.road(super::MAIN_ROAD)?, seed);

@@ -14,6 +14,9 @@ use crate::mesh::{MeshData, Scenery, Star};
 use crate::shapes::{Mesh, range};
 use crate::train::WINDOW_BLINK;
 
+mod lowrise;
+pub use lowrise::blocks;
+
 /// Whether `level` gets the City's windows and rooftops.
 pub fn runs_on(level: &Level) -> bool {
     level.name == "The City"
@@ -87,23 +90,48 @@ pub fn scenery(towers: &[Tower], seed: u64) -> Scenery {
 /// neighbouring windows along a floor, each window in its own cell.
 fn windows(tower: &Tower, rng: &mut fastrand::Rng) -> MeshData {
     let mut m = Mesh::new(SHADE);
+    let half = DVec2::splat(tower.width / 2.0);
+    box_windows(
+        &mut m,
+        (tower.centre - half, tower.centre + half),
+        tower.height,
+        0.0,
+        rng,
+    );
+    m.finish()
+}
+
+/// Into `m`, the windows lit at night on the four faces of the box over
+/// the rectangle `(lo, hi)` (its corners on the window grid), `height`
+/// metres tall, on the floors from `from` metres up: runs of neighbouring
+/// windows along a floor, each window in its own cell.
+fn box_windows(
+    m: &mut Mesh,
+    (lo, hi): (DVec2, DVec2),
+    height: f64,
+    from: f64,
+    rng: &mut fastrand::Rng,
+) {
     let (cw, ch) = WINDOW_CELL;
-    let half = tower.width / 2.0;
-    let across = (tower.width / cw).round().max(1.0) as usize;
-    let floors = (tower.height / ch).floor() as usize;
+    let floors = (height / ch).floor() as usize;
     let (w, h) = (cw * WINDOW_SIZE.0 / 2.0, ch * WINDOW_SIZE.1 / 2.0);
+    let size = hi - lo;
     // Each face: a point at its left end, the way along it, its outward
-    // normal.
+    // normal, its length.
     let faces = [
-        (DVec2::new(-half, -half), DVec2::X, -DVec2::Y),
-        (DVec2::new(half, -half), DVec2::Y, DVec2::X),
-        (DVec2::new(half, half), -DVec2::X, DVec2::Y),
-        (DVec2::new(-half, half), -DVec2::Y, -DVec2::X),
+        (lo, DVec2::X, -DVec2::Y, size.x),
+        (DVec2::new(hi.x, lo.y), DVec2::Y, DVec2::X, size.y),
+        (hi, -DVec2::X, DVec2::Y, size.x),
+        (DVec2::new(lo.x, hi.y), -DVec2::Y, -DVec2::X, size.y),
     ];
-    for (start, along, out) in faces {
-        let base = tower.centre + start + out * WINDOW_OFF;
+    for (start, along, out, length) in faces {
+        let across = (length / cw).round().max(1.0) as usize;
+        let base = start + out * WINDOW_OFF;
         for floor in 0..floors {
             let z = (floor as f64 + 0.55) * ch;
+            if z < from {
+                continue;
+            }
             let mut run = 0;
             for i in 0..across {
                 if run == 0 && rng.f64() < RUN_START {
@@ -127,7 +155,6 @@ fn windows(tower: &Tower, rng: &mut fastrand::Rng) -> MeshData {
             }
         }
     }
-    m.finish()
 }
 
 /// What stands on `tower`'s roof, and its red lights in `lamps`.
