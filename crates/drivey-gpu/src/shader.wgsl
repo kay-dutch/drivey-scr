@@ -36,6 +36,9 @@ struct Uniforms {
     sky_dark: vec4<f32>,
     sky_full: vec4<f32>,
     sky_light: vec4<f32>,
+    // x = 1 where the Central Systems Matrix's floor draws its glowing grid
+    // (the Cartoon look), else 0; y, z, w unused.
+    grid: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
@@ -126,6 +129,10 @@ fn vs_main(v: VertexIn) -> VertexOut {
     } else if light == 218.0 || light == 219.0 {
         // The Albatross's lower sides and belly: stripe colours 24 and 25.
         out.stripe = light - 193.0;
+    } else if light == 220.0 {
+        // The Matrix's grid floor (drivey_core::grid): static, so its
+        // position is the world's; w = 2 tells it from a City window.
+        out.window = vec4<f32>(v.position, 2.0);
     } else if light == 238.0 {
         // A City tower's window: static, so its position is the world's.
         out.window = vec4<f32>(v.position, 1.0);
@@ -577,6 +584,47 @@ fn glass(color: vec3<f32>, glass_normal: vec3<f32>, view: vec3<f32>, skyline: f3
     return mix(color, seen, mix(GLASS_REFLECT, 1.0, glancing));
 }
 
+// The Central Systems Matrix's floor in the Cartoon look: glowing lines
+// every GRID_CELL metres, cyan near and magenta far, over a dark floor
+// that hazes into the sky's horizon glow.
+const GRID_CELL: f32 = 20.0;
+// A line's half width, in cells (4 cm).
+const GRID_LINE: f32 = 0.002;
+const GRID_NEAR: vec3<f32> = vec3<f32>(0.15, 0.95, 1.0);
+const GRID_FAR: vec3<f32> = vec3<f32>(1.0, 0.2, 0.85);
+const GRID_FLOOR: vec3<f32> = vec3<f32>(0.02, 0.0, 0.05);
+// The glow the floor takes toward the horizon.
+const GRID_GLOW: vec3<f32> = vec3<f32>(0.75, 0.05, 0.7);
+// By the angle below the horizon (radians, about the eye's metre of
+// height over the distance): the lines turn from cyan to magenta between
+// GRID_TURN.x and .y, and the floor hazes into GRID_GLOW as
+// exp(-angle / GRID_HAZE), so the glow is a band of steady height on
+// screen.
+const GRID_TURN: vec2<f32> = vec2<f32>(0.05, 0.008);
+const GRID_HAZE: f32 = 0.06;
+
+// `cells` = the world position in cells, `px` = its change across a
+// pixel, `dist` = metres from the eye.
+fn grid_floor(cells: vec2<f32>, px: vec2<f32>, dist: f32) -> vec3<f32> {
+    // 0 on a line, 0.5 halfway between two.
+    let off = abs(fract(cells + 0.5) - 0.5);
+    let w = max(px, vec2<f32>(1e-5));
+    // At least about a pixel wide, dimmed as it widens past its own width
+    // so far lines keep their brightness per area.
+    let half = max(vec2<f32>(GRID_LINE), w * 0.7);
+    let core = 1.0 - smoothstep(half - w * 0.5, half + w * 0.5, off);
+    let glow = exp(-off / (half * 2.5)) * 0.3;
+    let each = max(core, glow) * (GRID_LINE / half);
+    // Cells only a few pixels across blur into their average.
+    let blur = smoothstep(0.15, 0.45, max(w.x, w.y));
+    let line = mix(max(each.x, each.y), GRID_LINE * 8.0, blur);
+    let angle = 1.0 / max(dist, 1.0);
+    let tone = mix(GRID_NEAR, GRID_FAR, smoothstep(GRID_TURN.x, GRID_TURN.y, angle));
+    let haze = exp(-angle / GRID_HAZE);
+    let floor = mix(GRID_FLOOR, GRID_GLOW, haze);
+    return min(floor + tone * line * (1.0 - 0.4 * haze), vec3<f32>(1.0));
+}
+
 @fragment
 fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     // The face's direction in view space from the position's change across
@@ -587,6 +635,9 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     if dot(normal, in.view) > 0.0 {
         normal = -normal;
     }
+    // The grid floor's cells and their size on screen, likewise.
+    let cells = in.window.xy / GRID_CELL;
+    let cell_px = fwidth(cells);
     if in.lamp > 4.5 {
         // A lighthouse's beam: warm white light, after sunset (resolution.z)
         // in the Cartoon look (paint.y) only.
@@ -644,7 +695,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         // shade (or paint) by day, lit after sunset.
         color = mix(color, select(BULB_WARM, LAMP_WHITE, in.lamp > 3.5), u.resolution.z);
     }
-    if in.window.w > 0.5 && u.glass.z > 0.0 {
+    if in.window.w > 0.5 && in.window.w < 1.5 && u.glass.z > 0.0 {
         // The City's glass by day: the sky it would mirror, the view
         // turned about the wall (the street below the horizon).
         // Each pane leans a little its own way.
@@ -662,8 +713,16 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         let opposite = mix(color, sky_tone(u.glass.x), 0.18);
         color = mix(color, glass(color, glass_normal, in.view, skyline, opposite, tone), u.glass.z);
     }
-    if in.window.w > 0.5 && u.paint.y > 0.5 {
+    if in.window.w > 0.5 && in.window.w < 1.5 && u.paint.y > 0.5 {
         color = mix(color, city_window(in.window.xyz), u.resolution.z * city_window_lit(in.window.xyz));
+    }
+    if in.window.w > 1.5 {
+        // The grid floor shows only where its grid is drawn; elsewhere it
+        // leaves the background and every model's edge as they were.
+        if u.grid.x < 0.5 {
+            discard;
+        }
+        color = grid_floor(cells, cell_px, length(in.view));
     }
     color = mix(color, FLASH_COLOR, in.flash);
     if in.paint != 0.0 {
@@ -706,8 +765,8 @@ fn oct_decode(e: u32) -> vec3<f32> {
 
 @fragment
 fn fs_id(in: VertexOut) -> @location(0) u32 {
-    // A beam of light is no shape to outline.
-    if in.alpha < 0.01 || in.lamp > 4.5 {
+    // A beam of light is no shape to outline, nor the grid floor.
+    if in.alpha < 0.01 || in.lamp > 4.5 || in.window.w > 1.5 {
         discard;
     }
     // The face's direction from the position's change across the pixel:

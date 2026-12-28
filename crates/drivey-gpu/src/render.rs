@@ -243,6 +243,8 @@ struct Uniforms {
     sky_dark: [f32; 4],
     sky_full: [f32; 4],
     sky_light: [f32; 4],
+    /// x = 1 where the Central Systems Matrix's floor draws its grid.
+    grid: [f32; 4],
 }
 
 /// A vertex as uploaded: the position, then shade, alpha, bulge and
@@ -484,6 +486,8 @@ pub struct Scene {
     sky_shades: (f32, f32),
     /// Whether this is the City, whose windows mirror the sky by day.
     city: bool,
+    /// Whether the level has the grid floor ([`drivey_core::grid`]).
+    grid: bool,
 }
 
 impl Scene {
@@ -571,6 +575,7 @@ impl Scene {
             },
             sky_shades: (level.sky_low as f32, level.sky_high as f32),
             city: level.name == "The City",
+            grid: drivey_core::grid::runs_on(level),
             tints,
         }
     }
@@ -1208,7 +1213,7 @@ impl Renderer {
             background: v4(background),
             paint: [
                 paint_amount(scene, frame),
-                if frame.look == Look::Cartoon && scene.open_sky {
+                if cartoon_colours(scene, frame) {
                     1.0
                 } else {
                     0.0
@@ -1231,6 +1236,16 @@ impl Renderer {
             sky_dark: v4(sky_tints.dark),
             sky_full: v4(sky_tints.full),
             sky_light: v4(sky_tints.light),
+            grid: [
+                if scene.grid && frame.look == Look::Cartoon && !crate::clock::classic() {
+                    1.0
+                } else {
+                    0.0
+                },
+                0.0,
+                0.0,
+                0.0,
+            ],
         }
     }
 
@@ -1769,8 +1784,8 @@ fn paint_amount(scene: &Scene, frame: &Frame<'_>) -> f32 {
 
 /// Whether `frame` takes the Cartoon look's sky colours: under an open
 /// sky, unless the original's time of day is chosen, which keeps each
-/// level's classic colours (its lights, windows and balloons still as in
-/// the Cartoon look).
+/// level's classic colours throughout: sky, land, lights, aircraft and
+/// billboards as in the Normal look.
 fn cartoon_colours(scene: &Scene, frame: &Frame<'_>) -> bool {
     frame.look == Look::Cartoon && scene.open_sky && !crate::clock::classic()
 }

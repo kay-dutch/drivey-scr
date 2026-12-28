@@ -908,6 +908,11 @@ pub(super) fn model(level: &Level, seed: u64) -> Result<Models, LevelError> {
         "modelling times"
     );
     let world_radius = opaque.bounding_radius();
+    if crate::grid::runs_on(level) {
+        // After the radius: the floor reaches far past the level itself.
+        let floor = crate::grid::floor(&opaque);
+        opaque.append(floor);
+    }
     tracing::info!(
         level = %level.name,
         opaque = opaque.triangle_count(),
