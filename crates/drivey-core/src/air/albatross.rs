@@ -22,6 +22,11 @@ const FRAME_RATE: f64 = 30.0;
 
 /// One dark tone, like the railway's trains and towns.
 const SHADE: f64 = 0.07;
+/// The blink values of the hull's two darker blues below the azure, in
+/// the Cartoon look (the shader's `stripe_colour` 24 and 25): the lower
+/// sides and the belly, so the hull reads round from below.
+const LOWER_SIDE_BLINK: f32 = 218.0 / 255.0;
+const BELLY_BLINK: f32 = 219.0 / 255.0;
 /// Its length, metres (Verne gives thirty).
 const LENGTH: f64 = 36.0;
 /// It flies round the railway the other way from the viewer, forever:
@@ -104,13 +109,19 @@ pub(super) fn model(frame: usize) -> (MeshData, Vec<DVec3>) {
     m.cap(&rings[0]);
     m.cap(&rings[24]);
     // Painted in the Cartoon look: a red band along the top of each side,
-    // azure below; the deck (the last segment, side to side) stays dark.
+    // azure below it, darker blues on the lower sides and the belly; the
+    // deck (the last segment, side to side) stays dark.
     let n = rings[0].len();
     for pair in rings.windows(2) {
         let (a, b) = (&pair[0], &pair[1]);
         for i in 0..n - 1 {
-            let paint = if i == 0 || i == n - 2 { RED } else { AZURE };
-            m.quad_blink([a[i], a[i + 1], b[i + 1], b[i]], stripe_blink(paint));
+            let paint = match i.min(n - 2 - i) {
+                0 => stripe_blink(RED),
+                1 => stripe_blink(AZURE),
+                2 => LOWER_SIDE_BLINK,
+                _ => BELLY_BLINK,
+            };
+            m.quad_blink([a[i], a[i + 1], b[i + 1], b[i]], paint);
         }
         m.quad([a[n - 1], a[0], b[0], b[n - 1]]);
     }
@@ -479,8 +490,13 @@ mod tests {
                 .any(|(p, q)| p.pos != q.pos)
         );
         assert!(a.vertices.iter().any(|v| v.blink == WINDOW_BLINK));
-        for paint in [AZURE, RED] {
-            assert!(a.vertices.iter().any(|v| v.blink == stripe_blink(paint)));
+        for paint in [
+            stripe_blink(AZURE),
+            stripe_blink(RED),
+            LOWER_SIDE_BLINK,
+            BELLY_BLINK,
+        ] {
+            assert!(a.vertices.iter().any(|v| v.blink == paint));
         }
         assert!(a.vertices.iter().any(|v| v.blink == PORTHOLE_BLINK));
         assert_eq!(lanterns.len(), 2);

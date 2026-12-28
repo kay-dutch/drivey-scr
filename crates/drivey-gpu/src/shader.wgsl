@@ -122,6 +122,9 @@ fn vs_main(v: VertexIn) -> VertexOut {
     } else if light >= 204.0 && light < 218.0 {
         // The same lit from inside by its burner: negative.
         out.stripe = -(light - 193.0);
+    } else if light == 218.0 || light == 219.0 {
+        // The Albatross's lower sides and belly: stripe colours 24 and 25.
+        out.stripe = light - 193.0;
     } else if light == 238.0 {
         // A City tower's window: static, so its position is the world's.
         out.window = vec4<f32>(v.position, 1.0);
@@ -518,6 +521,9 @@ fn stripe_colour(i: u32) -> vec3<f32> {
         case 21u: { return vec3<f32>(1.0, 0.45, 0.65); }
         case 22u: { return vec3<f32>(0.96, 0.95, 0.92); }
         case 23u: { return vec3<f32>(0.04, 0.04, 0.05); }
+        // The Albatross's lower sides and belly, darker than its hull.
+        case 24u: { return vec3<f32>(0.035, 0.2, 0.5); }
+        case 25u: { return vec3<f32>(0.02, 0.11, 0.3); }
         default: { return vec3<f32>(0.92, 0.12, 0.1); }
     }
 }
