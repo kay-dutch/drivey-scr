@@ -235,7 +235,9 @@ struct Uniforms {
     /// The world's up in view space.
     up: [f32; 4],
     /// x, y = the sky's shade at the horizon and overhead, z = how much the
-    /// City's windows mirror the sky (0 but for the City's world by day).
+    /// City's windows mirror the sky (0 but for the City's world by day),
+    /// w = how much the other windows do (0 but in the Cartoon look by
+    /// day).
     glass: [f32; 4],
     /// The sky's palette, for what the windows mirror.
     sky_dark: [f32; 4],
@@ -1216,7 +1218,16 @@ impl Renderer {
             ],
             sun: to_view(sun_direction()),
             up: to_view(glam::DVec3::Z),
-            glass: [sky_low, sky_high, 0.0, 0.0],
+            glass: [
+                sky_low,
+                sky_high,
+                0.0,
+                if cartoon_colours(scene, frame) {
+                    1.0 - after_sunset()
+                } else {
+                    0.0
+                },
+            ],
             sky_dark: v4(sky_tints.dark),
             sky_full: v4(sky_tints.full),
             sky_light: v4(sky_tints.light),
@@ -1261,7 +1272,7 @@ impl Renderer {
         let matrix = camera::view_matrix(&frame.pose, &frame.view);
         let mut world = self.uniforms(matrix, scene, frame);
         if scene.city && cartoon_colours(scene, frame) {
-            // The City by day: its windows mirror the sky.
+            // The City by day: its towers' windows mirror the sky.
             world.glass[2] = 1.0 - after_sunset();
         }
         let sky_palette = palette(scene, frame, Part::Sky);
