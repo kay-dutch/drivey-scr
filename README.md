@@ -21,11 +21,15 @@ original level built in.
 
 <img src="docs/industrial-zone.png" alt="The Industrial Zone: a dark road under an orange sky, wires and posts converging on the horizon" width="820">
 
-<sub>The Industrial Zone, the level it starts on. The other eight are a surprise.</sub>
+<sub>The Industrial Zone, the level it starts on. The other seven are a surprise.</sub>
 
 <img src="docs/panorama.png" alt="Three monitors side by side: the Industrial Zone's road ahead on the middle one, the overpass and fences carrying on across the left and right ones" width="820">
 
 <sub>With three monitors, you get a cockpit-like view that surrounds you.</sub>
+
+<img src="docs/city-panorama.png" alt="Three monitors side by side at night: a highway into the City, lit windows and shopfronts on the towers either side, a spired tower and a billboard ahead" width="820">
+
+<sub>The City at night, in the Cartoon look.</sub>
 
 ---
 
