@@ -25,19 +25,21 @@ macro_rules! builtin {
     };
 }
 
-/// Every level that ships: the Industrial Zone first (the default and
-/// the showcase), then the rest in Drivey.js' menu order.
+/// Every level that ships, in the dialogs' order: the Industrial Zone
+/// first (the default and the showcase), then the other rotating levels
+/// from the richest scene to the barest, then the ones left out of the
+/// rotation.
 pub const BUILTIN: &[Builtin] = &[
     builtin!("IndustrialZone", true),
-    builtin!("DeepDarkNight", true),
-    builtin!("Tunnel", true),
     builtin!("City", true),
-    builtin!("StarGate", true),
-    builtin!("WarpGate", false),
-    builtin!("Spectre", true),
-    builtin!("CliffsideBeach", true),
     builtin!("TrainTracks", true),
+    builtin!("CliffsideBeach", true),
     builtin!("Overpass", true),
+    builtin!("StarGate", true),
+    builtin!("Spectre", true),
+    builtin!("Tunnel", true),
+    builtin!("DeepDarkNight", true),
+    builtin!("WarpGate", false),
     builtin!("Reference", false),
     builtin!("TestLevel", false),
     builtin!("CurveTestLevel", false),
@@ -88,5 +90,26 @@ mod tests {
         assert!(rotation_names().contains(&"StarGate"));
         let level = Level::builtin("City").unwrap().unwrap();
         assert_eq!(level.name, "The City");
+    }
+
+    #[test]
+    fn dialog_order_is_industrial_zone_then_richest_first() {
+        assert_eq!(
+            rotation_names(),
+            [
+                "IndustrialZone",
+                "City",
+                "TrainTracks",
+                "CliffsideBeach",
+                "Overpass",
+                "StarGate",
+                "Spectre",
+                "Tunnel",
+                "DeepDarkNight",
+            ]
+        );
+        // The rotating levels come before the ones left out.
+        let first_out = BUILTIN.iter().position(|b| !b.rotates).unwrap();
+        assert!(BUILTIN[first_out..].iter().all(|b| !b.rotates));
     }
 }

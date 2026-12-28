@@ -230,6 +230,17 @@ struct Uniforms {
     /// light end) and whether the scene's lights stay white, z = how much
     /// the holiday lights show, w = how bright road paint is.
     paint: [f32; 4],
+    /// The direction to the sun in view space.
+    sun: [f32; 4],
+    /// The world's up in view space.
+    up: [f32; 4],
+    /// x, y = the sky's shade at the horizon and overhead, z = how much the
+    /// City's windows mirror the sky (0 but for the City's world by day).
+    glass: [f32; 4],
+    /// The sky's palette, for what the windows mirror.
+    sky_dark: [f32; 4],
+    sky_full: [f32; 4],
+    sky_light: [f32; 4],
 }
 
 /// A vertex as uploaded: the position, then shade, alpha, bulge and
@@ -467,6 +478,10 @@ pub struct Scene {
     /// The colour the rock part takes in the Cartoon look before the time
     /// of day lights it: the level's own, or Overpass's concrete.
     rock_tint: [f32; 3],
+    /// The level's own sky shades at the horizon and overhead.
+    sky_shades: (f32, f32),
+    /// Whether this is the City, whose windows mirror the sky by day.
+    city: bool,
 }
 
 impl Scene {
@@ -552,6 +567,8 @@ impl Scene {
             } else {
                 tints.full
             },
+            sky_shades: (level.sky_low as f32, level.sky_high as f32),
+            city: level.name == "The City",
             tints,
         }
     }
@@ -1154,6 +1171,20 @@ impl Renderer {
         let aspect = f64::from(self.width) / f64::from(self.height);
         let (fov_y, fade, time) = (frame.view.fov_y, frame.fade, frame.time);
         let v4 = |c: [f32; 3]| [c[0], c[1], c[2], 1.0];
+        let view = camera::view_matrix(&frame.pose, &frame.view);
+        let to_view = |d: glam::DVec3| {
+            let d = view.transform_vector3(d).normalize_or_zero().as_vec3();
+            [d.x, d.y, d.z, 0.0]
+        };
+        let (sky_tints, _) = palette(scene, frame, Part::Sky);
+        let (sky_low, sky_high) = if cartoon_colours(scene, frame) {
+            (
+                drivey_core::mesh::CARTOON_SKY.0 as f32,
+                drivey_core::mesh::CARTOON_SKY.1 as f32,
+            )
+        } else {
+            scene.sky_shades
+        };
         Uniforms {
             model_view: model_view.as_mat4().to_cols_array_2d(),
             projection: camera::projection(fov_y, aspect)
@@ -1183,6 +1214,12 @@ impl Renderer {
                 lights_shown(scene),
                 paint_light(),
             ],
+            sun: to_view(sun_direction()),
+            up: to_view(glam::DVec3::Z),
+            glass: [sky_low, sky_high, 0.0, 0.0],
+            sky_dark: v4(sky_tints.dark),
+            sky_full: v4(sky_tints.full),
+            sky_light: v4(sky_tints.light),
         }
     }
 
@@ -1222,7 +1259,11 @@ impl Renderer {
         target: &wgpu::TextureView,
     ) {
         let matrix = camera::view_matrix(&frame.pose, &frame.view);
-        let world = self.uniforms(matrix, scene, frame);
+        let mut world = self.uniforms(matrix, scene, frame);
+        if scene.city && cartoon_colours(scene, frame) {
+            // The City by day: its windows mirror the sky.
+            world.glass[2] = 1.0 - after_sunset();
+        }
         let sky_palette = palette(scene, frame, Part::Sky);
         let sky = self.uniforms_in(
             matrix * camera::sky_model(&frame.pose, &frame.view),
@@ -1743,6 +1784,15 @@ fn lights_shown(scene: &Scene) -> f32 {
 
 /// 0 while the sun is up, coming on at sunset to 1 at 5° below: when the
 /// holiday and obstruction lights shine.
+/// The direction to the sun in world space (z up).  The levels have no
+/// compass: the sun stands at −y at solar noon, toward −x in the morning
+/// and +x in the afternoon, at its real height.
+fn sun_direction() -> glam::DVec3 {
+    let sun = crate::clock::sun_now();
+    let (e, h) = (sun.elevation.to_radians(), sun.hour_angle.to_radians());
+    glam::DVec3::new(h.sin() * e.cos(), -h.cos() * e.cos(), e.sin())
+}
+
 fn after_sunset() -> f32 {
     let e = crate::clock::sun_now().elevation as f32;
     let t = (-e / 5.0).clamp(0.0, 1.0);

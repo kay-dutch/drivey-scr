@@ -24,6 +24,10 @@ use crate::cli::Mode;
 use crate::{present, priority};
 use drivey_gpu::{DUMP_FORMAT, Frame, Gpu, Loaded, Loader, Renderer, Scene, render_to_rgba};
 
+/// How long to wait before trying a hidden window again when nothing else
+/// paces the drawing.
+const HIDDEN_WAIT: Duration = Duration::from_millis(50);
+
 /// What to run and how.
 #[derive(Debug, Clone)]
 pub struct Options {
@@ -721,7 +725,13 @@ impl App {
                 return;
             }
             wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
-                screen.window.request_redraw();
+                // A hidden window answers at once, so asking again without a
+                // wait would keep a core busy.  With a frame rate the next
+                // tick asks.
+                if self.options.fps == 0 {
+                    std::thread::sleep(HIDDEN_WAIT);
+                    screen.window.request_redraw();
+                }
                 return;
             }
             wgpu::CurrentSurfaceTexture::Validation => {

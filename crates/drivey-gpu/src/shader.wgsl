@@ -25,6 +25,16 @@ struct Uniforms {
     // theirs, z = how much they show, w = how bright road paint is (1 by
     // day, darker at night).
     paint: vec4<f32>,
+    // The direction to the sun and the world's up, in view space.
+    sun: vec4<f32>,
+    up: vec4<f32>,
+    // x, y = the sky's shade at the horizon and overhead, z = how much the
+    // City's windows mirror the sky.
+    glass: vec4<f32>,
+    // The sky's palette.
+    sky_dark: vec4<f32>,
+    sky_full: vec4<f32>,
+    sky_light: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
@@ -512,8 +522,45 @@ fn stripe_colour(i: u32) -> vec3<f32> {
     }
 }
 
+// The sky's colour at `shade`, through the sky's palette.
+fn sky_tone(shade: f32) -> vec3<f32> {
+    let s = clamp(shade, 0.0, 1.0);
+    if s < 0.5 {
+        return mix(u.sky_dark.rgb, u.sky_full.rgb, s * 2.0);
+    }
+    return mix(u.sky_full.rgb, u.sky_light.rgb, s * 2.0 - 1.0);
+}
+
+// How much of the sky a window mirrors looking straight at it; more at a
+// glancing angle.
+const GLASS_REFLECT: f32 = 0.6;
+// The glass's own tint over what it mirrors.
+const GLASS_TINT: vec3<f32> = vec3<f32>(0.78, 0.85, 0.92);
+// How far a pane leans off its wall, at most (radians, roughly): real
+// curtain walls are never quite flat, so each pane mirrors its own patch.
+const PANE_TILT: f32 = 0.12;
+// How much brighter or dimmer one pane's glass is than the next.
+const PANE_TONE: f32 = 0.35;
+// The street's far side as the glass mirrors it: blocks of this width
+// along the facade (metres), rising this high (sine of the angle above
+// the horizon, lowest and highest).
+const MIRRORED_BLOCK: f32 = 11.0;
+const MIRRORED_LOW: f32 = 0.03;
+const MIRRORED_HIGH: f32 = 0.4;
+// How sharp a sun glint is (higher is smaller) and how bright.
+const GLINT_SHARPNESS: f32 = 40.0;
+const GLINT_STRENGTH: f32 = 1.4;
+
 @fragment
 fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
+    // The face's direction in view space from the position's change across
+    // the pixel, turned toward the eye; first, while every pixel still
+    // runs the same code (derivatives need that).
+    let facing = cross(dpdx(in.view), dpdy(in.view));
+    var normal = facing / max(length(facing), 1e-12);
+    if dot(normal, in.view) > 0.0 {
+        normal = -normal;
+    }
     if in.lamp > 4.5 {
         // A lighthouse's beam: warm white light, after sunset (resolution.z)
         // in the Cartoon look (paint.y) only.
@@ -563,6 +610,33 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         // A train's window (3) or headlamp (4), or a porthole: its own
         // shade (or paint) by day, lit after sunset.
         color = mix(color, select(BULB_WARM, LAMP_WHITE, in.lamp > 3.5), u.resolution.z);
+    }
+    if in.window.w > 0.5 && u.glass.z > 0.0 {
+        // The City's glass by day: the sky it would mirror, the view
+        // turned about the wall (the street below the horizon).
+        // Each pane leans a little its own way.
+        let up = u.up.xyz;
+        let pane = cell_hash(in.window.xyz, WINDOW_CELL);
+        let along = normalize(cross(up, normal));
+        let lean = (pane.xy - 0.5) * 2.0 * PANE_TILT;
+        let glass_normal = normalize(normal + along * lean.x + up * lean.y);
+        let eye = normalize(in.view);
+        let mirrored = reflect(eye, glass_normal);
+        let height = dot(mirrored, up);
+        let sky = sky_tone(mix(u.glass.x, u.glass.y, max(height, 0.0))) * GLASS_TINT
+            * (1.0 + (pane.z - 0.5) * PANE_TONE);
+        // The blocks across the street: dark up to a jagged skyline that
+        // changes every few metres along the facade, a little hazed.
+        let block = cell_hash(in.window.xyz, vec3<f32>(MIRRORED_BLOCK, MIRRORED_BLOCK, 1.0e4));
+        let skyline = mix(MIRRORED_LOW, MIRRORED_HIGH, block.x * block.x);
+        let opposite = mix(color, sky_tone(u.glass.x), 0.18);
+        var seen = mix(opposite, sky, smoothstep(skyline - 0.01, skyline + 0.01, height));
+        // The sun in the pane that mirrors it, above the skyline.
+        let glint = pow(max(dot(mirrored, u.sun.xyz), 0.0), GLINT_SHARPNESS)
+            * step(skyline, height);
+        seen = seen + u.light_tint.rgb * GLINT_STRENGTH * glint;
+        let glancing = pow(1.0 - abs(dot(eye, glass_normal)), 5.0);
+        color = mix(color, seen, u.glass.z * mix(GLASS_REFLECT, 1.0, glancing));
     }
     if in.window.w > 0.5 && u.paint.y > 0.5 {
         color = mix(color, city_window(in.window.xyz), u.resolution.z * city_window_lit(in.window.xyz));
