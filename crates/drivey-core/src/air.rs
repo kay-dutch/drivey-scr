@@ -1,10 +1,13 @@
 //! Aircraft over the open levels: 19th-century balloons in their gores'
 //! colours drifting with the wind over the railway, with Robur's
 //! Albatross; modern hot-air balloons in bright colours drifting over the
-//! coast road and Overpass; a helicopter and airliners over the City.  Posed like cars (see [`crate::camera::car_model`]):
+//! coast road and Overpass, with an advertising blimp cruising round above
+//! Overpass; a helicopter and airliners over the City.  Posed like cars
+//! (see [`crate::camera::car_model`]):
 //! model +y forward, +x starboard, +z up, at the pose's height.
 
 mod albatross;
+mod blimp;
 mod hot_air;
 mod skyline;
 
@@ -23,9 +26,11 @@ use crate::{Level, camera::Pose};
 pub enum Craft {
     /// 19th-century balloons drifting with the wind: the railway.
     Balloon,
-    /// Modern hot-air balloons drifting with the wind: the coast road and
-    /// Overpass.
+    /// Modern hot-air balloons drifting with the wind: the coast road.
     HotAir,
+    /// The same hot-air balloons, with an advertising blimp cruising round
+    /// above them: Overpass.
+    Overpass,
     /// A helicopter circling the towers and now and then an airliner high
     /// over them: the City.
     City,
@@ -35,13 +40,34 @@ pub enum Craft {
 pub fn craft(level: &Level) -> Option<Craft> {
     if crate::train::runs_on(level) {
         Some(Craft::Balloon)
-    } else if crate::coast::runs_on(level) || level.name == "Overpass" {
+    } else if crate::coast::runs_on(level) {
         Some(Craft::HotAir)
+    } else if level.name == "Overpass" {
+        Some(Craft::Overpass)
     } else if crate::city::runs_on(level) {
         Some(Craft::City)
     } else {
         None
     }
+}
+
+impl Craft {
+    /// Whether hot-air balloons fly.
+    fn hot_air(self) -> bool {
+        matches!(self, Craft::HotAir | Craft::Overpass)
+    }
+}
+
+/// The blimp's models after the balloons': its hull, then its screens
+/// showing each picture, then the clock's lit digits.
+const BLIMP: usize = 2 * BALLOONS;
+const SCREENS: usize = BLIMP + 1;
+const DIGITS: usize = SCREENS + blimp::PICTURES.len();
+
+/// The blimp's own random numbers (its shape, its way), apart from the
+/// balloons'.
+fn blimp_rng(seed: u64) -> fastrand::Rng {
+    fastrand::Rng::with_seed(seed ^ 0xB1E5)
 }
 
 /// Shade of a balloon's basket and cables, and the darkest of its
@@ -65,6 +91,8 @@ const BALLOON_ASIDE: f64 = 400.0;
 /// Modern hot-air balloons: how high their baskets float, metres (above
 /// the coast's cliff), and how far they rise and sink.
 const HOT_AIR_HEIGHT: (f64, f64) = (45.0, 95.0);
+/// Over Overpass they float lower, their envelopes well under the blimp.
+const OVERPASS_HOT_AIR_HEIGHT: (f64, f64) = (47.0, 70.0);
 const HOT_AIR_BOB: (f64, f64) = (3.0, 6.0);
 /// How far past the level's edge their lines run, and how far either side
 /// of its centre they spread, metres: close over the road, so that one or
@@ -86,7 +114,8 @@ const NAV_LAMP: f32 = 2.5;
 
 /// The models [`Air`] poses for `craft`, picked by `seed`: one for each
 /// balloon and the Albatross's drawings; each hot-air balloon, then each
-/// lit by its burner; or the City's aircraft.
+/// lit by its burner, then over Overpass the blimp's; or the City's
+/// aircraft.
 pub fn build_models(craft: Craft, seed: u64) -> Vec<CarModel> {
     let mut rng = fastrand::Rng::with_seed(seed ^ 0xA1F7);
     let solid = |opaque| CarModel {
@@ -104,7 +133,7 @@ pub fn build_models(craft: Craft, seed: u64) -> Vec<CarModel> {
                 windows: albatross::searchlight(),
             }))
             .collect(),
-        Craft::HotAir => {
+        Craft::HotAir | Craft::Overpass => {
             // The balloons, then the same lit by their burners.
             let (plain, lit): (Vec<CarModel>, Vec<CarModel>) = (0..BALLOONS)
                 .map(|_| {
@@ -113,7 +142,14 @@ pub fn build_models(craft: Craft, seed: u64) -> Vec<CarModel> {
                     (solid(plain), solid(lit))
                 })
                 .unzip();
-            plain.into_iter().chain(lit).collect()
+            let mut models: Vec<CarModel> = plain.into_iter().chain(lit).collect();
+            if craft == Craft::Overpass {
+                let d = blimp::Hull::random(&mut blimp_rng(seed));
+                models.push(solid(blimp::hull(&d).0));
+                models.extend(blimp::screens(&d, seed).into_iter().map(solid));
+                models.extend(blimp::digits(&d).into_iter().map(solid));
+            }
+            models
         }
         Craft::City => skyline::models()
             .into_iter()
@@ -477,6 +513,12 @@ pub struct Air {
     albatross: Option<albatross::Albatross>,
     /// The helicopter and airliners over the City.
     skyline: Option<skyline::Skyline>,
+    /// Overpass's advertising blimp.
+    blimp: Option<blimp::Flight>,
+    /// Minutes past local midnight, and whether it is the festive season,
+    /// for the blimp's screens.
+    minutes: u32,
+    festive: bool,
     time: f64,
     /// Where the viewer is and which way they look (unit), if known.
     eye: Option<(DVec2, DVec2)>,
@@ -521,7 +563,7 @@ impl Air {
                     lanterns.into_iter().map(|b| vec![(b, HANGING)]).collect(),
                 )
             }
-            Craft::HotAir => {
+            Craft::HotAir | Craft::Overpass => {
                 // The same models as build_models, for their burners.
                 // No lamps on a balloon as it is; its burner's flame on it
                 // lit by the burner.
@@ -538,7 +580,11 @@ impl Air {
                     centre,
                     reach,
                     HOT_AIR_SPREAD,
-                    HOT_AIR_HEIGHT,
+                    if craft == Craft::Overpass {
+                        OVERPASS_HOT_AIR_HEIGHT
+                    } else {
+                        HOT_AIR_HEIGHT
+                    },
                     HOT_AIR_BOB,
                 );
                 (flights, lamps)
@@ -546,6 +592,12 @@ impl Air {
             Craft::City => (Vec::new(), Vec::new()),
         };
         let mut lamps_of = lamps_of;
+        let blimp = (craft == Craft::Overpass).then(|| {
+            let mut rng = blimp_rng(seed);
+            let d = blimp::Hull::random(&mut rng);
+            lamps_of.push(blimp::hull(&d).1);
+            blimp::Flight::new(road, &mut rng)
+        });
         let mut lamp_sizes = vec![NAV_LAMP; lamps_of.len()];
         let skyline = (craft == Craft::City).then(|| {
             for (lamps, size) in skyline::lamps() {
@@ -567,6 +619,9 @@ impl Air {
             flights,
             albatross,
             skyline,
+            blimp,
+            minutes: 0,
+            festive: false,
             time: 0.0,
             eye: None,
             lamps_of,
@@ -581,6 +636,13 @@ impl Air {
     /// leave and come round again only out of their sight.
     pub fn watch(&mut self, at: DVec2, heading: f64) {
         self.eye = Some((at, DVec2::from_angle(heading)));
+    }
+
+    /// Tell the local time, `minutes` past midnight, and whether it is the
+    /// festive season, for the blimp's screens.
+    pub fn set_clock(&mut self, minutes: u32, festive: bool) {
+        self.minutes = minutes;
+        self.festive = festive;
     }
 
     /// Advance `dt` seconds.
@@ -615,7 +677,7 @@ impl Air {
                     let d = p - at;
                     d.length() < IN_VIEW && d.dot(look) > 0.5 * d.length()
                 });
-            if self.craft == Craft::HotAir
+            if self.craft.hot_air()
                 && in_view
                 && !f.in_view
                 && self.time - f.kick > hot_air::BURST + KICK_REST
@@ -693,7 +755,7 @@ impl Air {
                 };
                 let mut model = f.model;
                 let mut glow = 0.0;
-                if self.craft == Craft::HotAir {
+                if self.craft.hot_air() {
                     let kicked = hot_air::burst(model, self.time - f.kick, self.time);
                     glow = hot_air::burner(model, self.time).max(kicked) as f32;
                     if glow > 0.0 {
@@ -711,6 +773,27 @@ impl Air {
                     ..Pose::new(at, heading)
                 };
                 (BALLOONS + frame, pose, 0.0)
+            }))
+            .chain(self.blimp.iter().flat_map(|b| {
+                let (at, heading, height, climb) = b.at(self.time);
+                let pose = Pose {
+                    height,
+                    climb,
+                    ..Pose::new(at, heading)
+                };
+                let mut shown = vec![(BLIMP, pose, 0.0)];
+                match blimp::screen(self.time, self.festive, b.deck) {
+                    blimp::Screen::Picture(i) => shown.push((SCREENS + i, pose, 0.0)),
+                    blimp::Screen::Clock(i) => {
+                        shown.push((SCREENS + i, pose, 0.0));
+                        shown.extend(
+                            blimp::time(self.minutes)
+                                .into_iter()
+                                .map(|d| (DIGITS + d, pose, 0.0)),
+                        );
+                    }
+                }
+                shown
             }))
             .chain(self.skyline.iter().flat_map(|sky| {
                 sky.places(self.time).into_iter().map(|p| {
@@ -738,7 +821,7 @@ mod tests {
     #[test]
     fn each_open_level_gets_its_own_craft() {
         assert_eq!(craft(&level("TrainTracks")), Some(Craft::Balloon));
-        assert_eq!(craft(&level("Overpass")), Some(Craft::HotAir));
+        assert_eq!(craft(&level("Overpass")), Some(Craft::Overpass));
         assert_eq!(craft(&level("CliffsideBeach")), Some(Craft::HotAir));
         assert_eq!(craft(&level("City")), Some(Craft::City));
         assert_eq!(craft(&level("IndustrialZone")), None);
@@ -748,7 +831,7 @@ mod tests {
     fn craft_fly_high_above_and_keep_moving() {
         for (name, kind) in [
             ("TrainTracks", Craft::Balloon),
-            ("Overpass", Craft::HotAir),
+            ("Overpass", Craft::Overpass),
             ("CliffsideBeach", Craft::HotAir),
         ] {
             for seed in [1, 7] {
@@ -773,11 +856,80 @@ mod tests {
                 for ((_, a), (_, b)) in start.iter().zip(minute) {
                     assert!(a.position.distance(b.position) > 150.0, "{name} moves");
                 }
-                // The hot-air balloons float low, under the clouds.
-                if kind == Craft::HotAir {
-                    for (_, pose) in air.poses() {
-                        assert!(pose.height < 105.0);
+                // The hot-air balloons float low, under the clouds; the
+                // blimp above them.
+                if kind.hot_air() {
+                    for (m, pose) in air.poses() {
+                        if m < BLIMP {
+                            assert!(pose.height < 105.0);
+                        } else {
+                            assert!(pose.height > 110.0);
+                        }
                     }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_blimp_shows_ads_and_now_and_then_the_time() {
+        let models = level("Overpass").model(3).unwrap();
+        let mut air = Air::new(Craft::Overpass, models.main_road(), 3);
+        air.set_clock(21 * 60 + 47, false);
+        let built = build_models(Craft::Overpass, 3);
+        assert_eq!(built.len(), DIGITS + 40);
+        let (mut pictures, mut clocks) = (0, 0);
+        for _ in 0..240 {
+            air.step(1.0);
+            let shown: Vec<usize> = air.poses().into_iter().map(|(m, _)| m).collect();
+            assert_eq!(shown.iter().filter(|&&m| m == BLIMP).count(), 1);
+            let screens: Vec<usize> = shown
+                .iter()
+                .copied()
+                .filter(|m| (SCREENS..DIGITS).contains(m))
+                .collect();
+            assert_eq!(screens.len(), 1, "one picture at a time");
+            let digits: Vec<usize> = shown
+                .iter()
+                .map(|m| m.wrapping_sub(DIGITS))
+                .filter(|&d| d < 40)
+                .collect();
+            if digits.is_empty() {
+                pictures += 1;
+            } else {
+                clocks += 1;
+                assert_eq!(digits, [2, 11, 24, 37]);
+            }
+        }
+        assert!(pictures > 120 && clocks > 60, "{pictures} {clocks}");
+        // The blimp's lamps light.
+        assert!(air.lamps().len() >= 4);
+    }
+
+    #[test]
+    fn the_blimp_keeps_well_above_the_balloons() {
+        for seed in [1, 3, 7, 11] {
+            let built = build_models(Craft::Overpass, seed);
+            let extent = |m: &CarModel| {
+                m.opaque
+                    .vertices
+                    .iter()
+                    .fold((f64::MAX, f64::MIN), |(lo, hi), v| {
+                        (lo.min(f64::from(v.pos[2])), hi.max(f64::from(v.pos[2])))
+                    })
+            };
+            let models = level("Overpass").model(seed).unwrap();
+            let mut air = Air::new(Craft::Overpass, models.main_road(), seed);
+            for _ in 0..1200 {
+                air.step(5.0);
+                let poses = air.poses();
+                let Some(blimp) = poses.iter().find(|(m, _)| *m == BLIMP) else {
+                    continue;
+                };
+                let low = blimp.1.height + extent(&built[BLIMP]).0;
+                for (m, pose) in poses.iter().filter(|(m, _)| *m < BLIMP) {
+                    let high = pose.height + extent(&built[*m]).1;
+                    assert!(low - high > 8.0, "seed {seed}: {} m apart", low - high);
                 }
             }
         }
@@ -816,7 +968,7 @@ mod tests {
     fn balloons_leave_and_come_round_again_out_of_sight() {
         for (name, kind) in [
             ("TrainTracks", Craft::Balloon),
-            ("Overpass", Craft::HotAir),
+            ("Overpass", Craft::Overpass),
             ("CliffsideBeach", Craft::HotAir),
         ] {
             let models = level(name).model(3).unwrap();

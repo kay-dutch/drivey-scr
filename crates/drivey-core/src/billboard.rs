@@ -1,7 +1,8 @@
 //! Pictures on the City's billboards: ads for the author's other screen
-//! savers (Alien Aquarium, Matrix Dreams, NoSignal), green signs to the
-//! other scenes, now and then a clock, and in the festive season a tree,
-//! a snowman or a greeting.  Flat coloured shapes in the Cartoon look
+//! savers (Alien Aquarium, Matrix Dreams, NoSignal, SPACE27), green signs
+//! to the other scenes, now and then a clock, and on the other boards a
+//! tree, a snowman or a greeting in the festive season, or made-up ads
+//! for roadside places the rest of the year.  Flat coloured shapes in the Cartoon look
 //! (lit by lamps along the top after sunset), the boards' own dark in
 //! the others.  The boards are the level's own (a wide box high on a
 //! feature); the clocks' digits are models posed each frame.
@@ -46,13 +47,19 @@ const PALE_GREEN: u8 = 14;
 const PINK: u8 = 15;
 
 /// The blink value of board colour `c`.
-fn blink(c: u8) -> f32 {
+pub(crate) fn blink(c: u8) -> f32 {
     (222.0 + f32::from(c)) / 255.0
+}
+
+/// The blink value of board colour `c` on a screen that shines by day too
+/// (blink 174 to 189; the blimp's).
+pub(crate) fn screen_blink(c: u8) -> f32 {
+    (174.0 + f32::from(c)) / 255.0
 }
 
 /// A board's face, metres: pictures are drawn in (u, v) from its lower
 /// left corner as its viewer sees it, inside a dark frame.
-const BOARD: (f64, f64) = (6.0, 4.0);
+pub(crate) const BOARD: (f64, f64) = (6.0, 4.0);
 const FRAME: f64 = 0.1;
 /// How far in front of the face each layer of a picture stands, metres
 /// (the boards are 0.2 m thick).
@@ -74,6 +81,8 @@ pub enum Show {
     MatrixDreams,
     /// An ad for NoSignal.
     NoSignal,
+    /// An ad for SPACE27.
+    Space27,
     /// A green sign to one of the other scenes ([`PLACES`]), with how far.
     Sign(usize, u32),
     /// The local time.
@@ -84,7 +93,19 @@ pub enum Show {
     Snowman,
     /// A festive greeting.
     Greeting,
+    /// A made-up ad: an all-night diner.
+    Diner,
+    /// A made-up ad: a drive-in cinema.
+    DriveIn,
+    /// A made-up ad: a radio station.
+    Radio,
+    /// A made-up ad: a motel.
+    Motel,
 }
+
+/// The made-up ads, shown in turn on the boards the festive pictures
+/// take in season.
+pub(crate) const MADE_UP: [Show; 4] = [Show::Diner, Show::DriveIn, Show::Radio, Show::Motel];
 
 /// One board in this many shows the time; of the others, this share
 /// shows a sign.
@@ -117,8 +138,9 @@ pub struct Board {
 }
 
 /// The billboards of `level` along `road` (its features' wide boxes high
-/// up), each with its picture, the same for the same `seed`; `festive`
-/// swaps some ads for festive pictures.
+/// up), each with its picture, the same for the same `seed`.  Of the
+/// boards that are neither clocks nor signs, about half show festive
+/// pictures when `festive`, made-up ads otherwise.
 pub fn boards(level: &Level, road: &Road, seed: u64, festive: bool) -> Vec<Board> {
     let mut rng = fastrand::Rng::with_seed(seed ^ 0xB111);
     let length = road.length().max(1.0);
@@ -156,6 +178,7 @@ pub fn boards(level: &Level, road: &Road, seed: u64, festive: bool) -> Vec<Board
     }
     places.sort_by(|a, b| a.0.total_cmp(&b.0));
     let mut ads = 0;
+    let mut made_up = rng.usize(..MADE_UP.len());
     places
         .into_iter()
         .enumerate()
@@ -164,15 +187,21 @@ pub fn boards(level: &Level, road: &Road, seed: u64, festive: bool) -> Vec<Board
                 Show::Clock
             } else if rng.f64() < SIGNS {
                 Show::Sign(rng.usize(..PLACES.len()), rng.u32(3..40))
-            } else if festive && rng.bool() {
-                [Show::Tree, Show::Snowman, Show::Greeting][rng.usize(..3)]
+            } else if rng.bool() {
+                if festive {
+                    [Show::Tree, Show::Snowman, Show::Greeting][rng.usize(..3)]
+                } else {
+                    made_up += 1;
+                    MADE_UP[made_up % MADE_UP.len()]
+                }
             } else {
                 ads += 1;
-                match ads % 5 {
-                    0 => Show::NoSignal,
-                    1 | 3 => Show::AlienAquarium,
-                    _ => Show::MatrixDreams,
-                }
+                [
+                    Show::AlienAquarium,
+                    Show::MatrixDreams,
+                    Show::Space27,
+                    Show::NoSignal,
+                ][ads % 4]
             };
             Board {
                 at,
@@ -255,10 +284,10 @@ impl Face {
 /// A coloured triangle of a picture, in (u, v), on a layer (higher in
 /// front).
 #[derive(Debug, Clone, Copy)]
-struct Tri {
-    corners: [DVec2; 3],
-    colour: u8,
-    layer: u8,
+pub(crate) struct Tri {
+    pub(crate) corners: [DVec2; 3],
+    pub(crate) colour: u8,
+    pub(crate) layer: u8,
 }
 
 /// A picture being drawn.
@@ -315,6 +344,59 @@ impl Art {
             );
             self.tri(c + a * r0, c + a * r1, c + b * r1, colour, layer);
             self.tri(c + a * r0, c + b * r1, c + b * r0, colour, layer);
+        }
+    }
+
+    /// A ring between radii `r0` and `r1` about `c`, squashed upright by
+    /// `squash` (a ring seen from a little above or below).
+    fn oval_ring(&mut self, c: DVec2, r0: f64, r1: f64, squash: f64, colour: u8, layer: u8) {
+        let n = 32;
+        let at = |i: i32, r: f64| {
+            let d = DVec2::from_angle(f64::from(i) * TAU / f64::from(n)) * r;
+            c + DVec2::new(d.x, d.y * squash)
+        };
+        for i in 0..n {
+            self.tri(at(i, r0), at(i, r1), at(i + 1, r1), colour, layer);
+            self.tri(at(i, r0), at(i + 1, r1), at(i + 1, r0), colour, layer);
+        }
+    }
+
+    /// The part of a ring between radii `r` about `c`, between the angles
+    /// `a` (radians).
+    fn arc(&mut self, c: DVec2, r: (f64, f64), a: (f64, f64), colour: u8, layer: u8) {
+        let n = 10;
+        let at = |i: i32, rad: f64| {
+            c + DVec2::from_angle(a.0 + (a.1 - a.0) * f64::from(i) / f64::from(n)) * rad
+        };
+        for i in 0..n {
+            self.tri(at(i, r.0), at(i, r.1), at(i + 1, r.1), colour, layer);
+            self.tri(at(i, r.0), at(i + 1, r.1), at(i + 1, r.0), colour, layer);
+        }
+    }
+
+    /// The top of a disc of `r` about `c` rising above the bottom of the
+    /// frame, cut to the frame's sides.
+    fn hill(&mut self, c: DVec2, r: f64, colour: u8, layer: u8) {
+        let (lo, hi) = (FRAME, BOARD.0 - FRAME);
+        let mut points: Vec<DVec2> = (0..=32)
+            .map(|i| {
+                let u = hi + (lo - hi) * f64::from(i) / 32.0;
+                let dx = u - c.x;
+                let top = c.y + (r * r - dx * dx).max(0.0).sqrt();
+                DVec2::new(u, top.max(FRAME))
+            })
+            .collect();
+        points.push(DVec2::new(lo, FRAME));
+        points.push(DVec2::new(hi, FRAME));
+        let centre = points.iter().copied().sum::<DVec2>() / points.len() as f64;
+        self.fan(centre, &points, colour, layer);
+    }
+
+    /// Small stars scattered over the rectangle `lo` to `hi`.
+    fn stars(&mut self, lo: DVec2, hi: DVec2, count: usize, rng: &mut fastrand::Rng, layer: u8) {
+        for _ in 0..count {
+            let p = lo + (hi - lo) * DVec2::new(rng.f64(), rng.f64());
+            self.disc(p, 0.02 + rng.f64() * 0.025, WHITE, layer);
         }
     }
 
@@ -390,7 +472,7 @@ impl Art {
 }
 
 /// The triangles of the picture `show` (some details picked by `rng`).
-fn picture(show: Show, rng: &mut fastrand::Rng) -> Vec<Tri> {
+pub(crate) fn picture(show: Show, rng: &mut fastrand::Rng) -> Vec<Tri> {
     let mut a = Art::default();
     let w = BOARD.0 - 2.0 * FRAME - 0.4;
     match show {
@@ -609,6 +691,195 @@ fn picture(show: Show, rng: &mut fastrand::Rng) -> Vec<Tri> {
             a.text("HAPPY", 3.0, 2.0 + 0.5 * px, px, WHITE, 2);
             a.text("HOLIDAYS", 3.0, 2.0 - 8.5 * px, px, WHITE, 2);
         }
+        Show::Space27 => {
+            a.background(INK);
+            a.stars(DVec2::new(0.2, 1.0), DVec2::new(5.8, 3.8), 45, rng, 1);
+            // A planet's limb at the bottom, its air a thin rim.
+            let planet = DVec2::new(3.4, -4.0);
+            a.hill(planet, 5.28, CYAN, 1);
+            a.hill(planet, 5.2, BLUE, 2);
+            // A ring station seen from a little above: rim, spokes, hub,
+            // lit windows.
+            let c = DVec2::new(1.5, 2.05);
+            let (r, squash) = (0.8, 0.42);
+            a.oval_ring(c, r * 0.84, r, squash, GREY, 3);
+            for k in 0..4 {
+                let d = DVec2::from_angle(f64::from(k) * PI / 4.0 + PI / 8.0) * r * 0.85;
+                let d = DVec2::new(d.x, d.y * squash);
+                let side = DVec2::new(0.0, 0.025);
+                a.tri(c - d - side, c + d - side, c + d + side, GREY, 3);
+                a.tri(c - d - side, c + d + side, c - d + side, GREY, 3);
+            }
+            a.disc(c, 0.11, WHITE, 4);
+            for k in 0..10 {
+                let d = DVec2::from_angle(f64::from(k) * TAU / 10.0) * r * 0.92;
+                a.disc(c + DVec2::new(d.x, d.y * squash), 0.025, YELLOW, 4);
+            }
+            let px = Art::fit("SPACE27", w, 0.12);
+            a.outlined("SPACE27", 3.0, 3.75 - 7.0 * px, px, WHITE);
+        }
+        Show::Diner => {
+            a.background(INK);
+            // A cup of coffee on a saucer, steam rising.
+            a.ring(DVec2::new(1.72, 1.6), 0.16, 0.28, WHITE, 1);
+            a.fan(
+                DVec2::new(1.2, 1.55),
+                &[
+                    DVec2::new(0.78, 1.05),
+                    DVec2::new(1.62, 1.05),
+                    DVec2::new(1.78, 2.1),
+                    DVec2::new(0.62, 2.1),
+                ],
+                WHITE,
+                2,
+            );
+            a.rect(DVec2::new(0.68, 1.96), DVec2::new(1.72, 2.06), BROWN, 3);
+            a.rect(DVec2::new(0.4, 0.88), DVec2::new(2.0, 1.05), WHITE, 2);
+            for (k, u) in [0.95, 1.2, 1.45].into_iter().enumerate() {
+                for i in 0..9 {
+                    let v = 2.3 + f64::from(i) * 0.13;
+                    let du = 0.08 * (v * 5.0 + k as f64).sin();
+                    a.disc(DVec2::new(u + du, v), 0.035, GREY, 1);
+                }
+            }
+            a.text(
+                "NIGHT OWL",
+                3.95,
+                2.8,
+                Art::fit("NIGHT OWL", 3.6, 0.07),
+                ORANGE,
+                1,
+            );
+            a.text("DINER", 3.95, 1.65, Art::fit("DINER", 3.6, 0.12), RED, 1);
+            a.text(
+                "OPEN 24H",
+                3.95,
+                0.55,
+                Art::fit("OPEN 24H", 3.6, 0.075),
+                YELLOW,
+                1,
+            );
+        }
+        Show::DriveIn => {
+            a.background(INK);
+            a.stars(DVec2::new(0.2, 2.0), DVec2::new(5.8, 3.8), 30, rng, 1);
+            // The screen, a rocket on it.
+            let (lo, hi) = (DVec2::new(1.5, 2.0), DVec2::new(4.5, 3.75));
+            a.rect(lo, hi, WHITE, 2);
+            a.rect(lo + 0.07, hi - 0.07, BLUE, 3);
+            a.stars(lo + 0.15, hi - 0.15, 12, rng, 4);
+            let r = DVec2::new(3.0, 2.85);
+            a.rect(
+                r + DVec2::new(-0.13, -0.45),
+                r + DVec2::new(0.13, 0.35),
+                WHITE,
+                5,
+            );
+            a.tri(
+                r + DVec2::new(-0.13, 0.35),
+                r + DVec2::new(0.13, 0.35),
+                r + DVec2::new(0.0, 0.7),
+                RED,
+                5,
+            );
+            for s in [-1.0, 1.0] {
+                a.tri(
+                    r + DVec2::new(0.13 * s, -0.1),
+                    r + DVec2::new(0.13 * s, -0.45),
+                    r + DVec2::new(0.35 * s, -0.5),
+                    RED,
+                    5,
+                );
+            }
+            a.tri(
+                r + DVec2::new(-0.1, -0.45),
+                r + DVec2::new(0.1, -0.45),
+                r + DVec2::new(0.0, -0.75),
+                ORANGE,
+                5,
+            );
+            let px = Art::fit("STARLITE", w, 0.1);
+            a.text("STARLITE", 3.0, 1.1, px, YELLOW, 1);
+            a.text("DRIVE-IN", 3.0, 0.25, px, WHITE, 1);
+        }
+        Show::Radio => {
+            a.background(PURPLE);
+            // A crescent moon.
+            a.disc(DVec2::new(1.0, 3.05), 0.45, YELLOW, 1);
+            a.disc(DVec2::new(1.22, 3.18), 0.4, PURPLE, 2);
+            // A mast and its waves.
+            let tip = DVec2::new(1.1, 1.75);
+            a.tri(DVec2::new(0.8, FRAME), DVec2::new(1.4, FRAME), tip, INK, 1);
+            a.disc(tip, 0.08, RED, 2);
+            for k in 1..4 {
+                let r = 0.22 * f64::from(k);
+                for side in [0.0, PI] {
+                    a.arc(tip, (r, r + 0.06), (side - 0.6, side + 0.6), CYAN, 1);
+                }
+            }
+            a.text(
+                "TWILIGHT",
+                3.95,
+                2.95,
+                Art::fit("TWILIGHT", 3.6, 0.075),
+                CYAN,
+                1,
+            );
+            a.text("88.5", 3.95, 1.4, Art::fit("88.5", 3.6, 0.15), WHITE, 1);
+            a.text("FM", 3.95, 0.5, 0.1, PINK, 1);
+        }
+        Show::Motel => {
+            // A sunset in bands, the sun going down behind the ground.
+            let bands = [ORANGE, PINK, MAGENTA, PURPLE];
+            let step = (BOARD.1 - FRAME - 0.95) / bands.len() as f64;
+            for (i, &c) in bands.iter().enumerate() {
+                let v = 0.95 + i as f64 * step;
+                a.rect(
+                    DVec2::new(FRAME, v),
+                    DVec2::new(BOARD.0 - FRAME, v + step),
+                    c,
+                    0,
+                );
+            }
+            a.disc(DVec2::new(4.3, 1.0), 0.75, YELLOW, 1);
+            a.rect(
+                DVec2::new(FRAME, FRAME),
+                DVec2::new(BOARD.0 - FRAME, 0.95),
+                INK,
+                2,
+            );
+            // A palm tree.
+            let (base, top) = (DVec2::new(0.8, 0.95), DVec2::new(1.2, 2.95));
+            for i in 0..6 {
+                let t0 = f64::from(i) / 6.0;
+                let t1 = f64::from(i + 1) / 6.0;
+                let at = |t: f64| base + (top - base) * t + DVec2::new(-0.25 * (t * PI).sin(), 0.0);
+                let (w0, w1) = (0.08 - 0.035 * t0, 0.08 - 0.035 * t1);
+                let (p, q) = (at(t0), at(t1));
+                a.fan(
+                    (p + q) / 2.0,
+                    &[
+                        p - DVec2::X * w0,
+                        p + DVec2::X * w0,
+                        q + DVec2::X * w1,
+                        q - DVec2::X * w1,
+                    ],
+                    INK,
+                    3,
+                );
+            }
+            for k in 0..7 {
+                let ang = 0.15 + f64::from(k) * (PI - 0.3) / 6.0;
+                let d = DVec2::from_angle(ang);
+                let tip = top + d * 0.7 - DVec2::Y * (0.3 - 0.25 * ang.sin());
+                let side = d.perp() * 0.09;
+                a.fan(top, &[top + side, tip, top - side], INK, 3);
+            }
+            let px = Art::fit("SUNSET", 3.6, 0.1);
+            a.outlined("SUNSET", 3.85, 2.55, px, WHITE);
+            a.outlined("MOTEL", 3.85, 2.55 - 9.0 * px, px, WHITE);
+            a.text("VACANCY", 3.0, 0.27, 0.075, PINK, 3);
+        }
     }
     a.tris
 }
@@ -650,6 +921,18 @@ const SEGMENTS: [&[usize]; 10] = [
     &[0, 1, 2, 3, 4, 5, 6],
     &[0, 1, 2, 3, 5, 6],
 ];
+
+/// The lit segments of `digit` in the clock picture's `slot` (0 to 3,
+/// left to right), on the layer over its unlit ones.
+pub(crate) fn lit_digit(slot: usize, digit: usize) -> Vec<Tri> {
+    let mut a = Art::default();
+    let at = DVec2::new(DIGITS[slot % DIGITS.len()], CLOCK_V);
+    for &seg in SEGMENTS[digit % SEGMENTS.len()] {
+        let (lo, hi) = segment(seg);
+        a.rect(at + lo, at + hi, ORANGE, 2);
+    }
+    a.tris
+}
 
 /// The ten digits' lit segments, as models standing on a clock board's
 /// front face at their own middle (+y along the road, +x to its right).
@@ -854,7 +1137,9 @@ mod tests {
         assert!(count(&|s| matches!(s, Show::Sign(..))) >= 2);
         assert!(count(&|s| s == Show::AlienAquarium) >= 2);
         assert!(count(&|s| s == Show::MatrixDreams) >= 2);
+        assert!(count(&|s| s == Show::Space27) >= 1);
         assert!(count(&|s| matches!(s, Show::Tree | Show::Snowman | Show::Greeting)) == 0);
+        assert!(count(&|s| MADE_UP.contains(&s)) >= 2);
         for b in &boards {
             // 10 m posts, a 4 m board.
             assert!((b.height - 12.0).abs() < 1e-9);
@@ -867,6 +1152,7 @@ mod tests {
                 .iter()
                 .any(|b| matches!(b.show, Show::Tree | Show::Snowman | Show::Greeting))
         );
+        assert!(!festive.iter().any(|b| MADE_UP.contains(&b.show)));
     }
 
     fn boards_festive() -> Vec<Board> {
@@ -887,6 +1173,11 @@ mod tests {
             Show::Tree,
             Show::Snowman,
             Show::Greeting,
+            Show::Space27,
+            Show::Diner,
+            Show::DriveIn,
+            Show::Radio,
+            Show::Motel,
         ];
         for show in shows {
             let art = picture(show, &mut rng);

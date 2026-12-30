@@ -117,6 +117,7 @@ impl Loaded {
         if let Some(air) = &mut self.air {
             let eye = self.sim.pose();
             air.watch(eye.position, eye.angle);
+            air.set_clock(crate::clock::local_minutes(), crate::clock::festive_now());
             air.step(dt);
         }
     }

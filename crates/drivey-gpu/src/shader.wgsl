@@ -120,6 +120,10 @@ fn vs_main(v: VertexIn) -> VertexOut {
     } else if light >= 222.0 && light < 238.0 {
         // A billboard's colour (drivey_core::billboard): 31 and up.
         out.stripe = light - 191.0;
+    } else if light >= 174.0 && light < 190.0 {
+        // The same colours on the blimp's screens, which shine by day too:
+        // 47 and up.
+        out.stripe = light - 127.0;
     } else if light >= 190.0 && light < 204.0 {
         // A modern hot-air balloon's colour: stripe colours 10 up.
         out.stripe = light - 179.0;
@@ -671,10 +675,11 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     } else if in.stripe > 30.5 && u.paint.y > 0.5 {
         // A billboard's picture: its own colour in the Cartoon look, faded
         // into the scene's shade by day and lit by its lamps after sunset.
-        // The clock's orange segments (colour 6) shine by day too.
+        // The clock's orange segments (colour 6) and the blimp's screens
+        // (16 up) shine by day too.
         let k = u32(in.stripe - 30.5);
-        let paint = board_colour(k);
-        let shown = select(BOARD_DAY, 1.0, k == BOARD_LED);
+        let paint = board_colour(k % 16u);
+        let shown = select(BOARD_DAY, 1.0, k == BOARD_LED || k >= 16u);
         let day = mix(color, paint * u.light_tint.rgb, shown);
         color = mix(day, paint * BOARD_LIT, u.resolution.z);
     } else if in.stripe > 0.5 && u.paint.y > 0.5 {
