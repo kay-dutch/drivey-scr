@@ -37,7 +37,7 @@ pub fn hold(time: TimeOfDay) {
     if let Ok(mut held) = HELD.lock() {
         *held = moment;
     }
-    CLASSIC.store(time == TimeOfDay::Original, Ordering::Relaxed);
+    CLASSIC.store(time == TimeOfDay::Classic, Ordering::Relaxed);
     tracing::info!(?time, moment, "time of day");
 }
 

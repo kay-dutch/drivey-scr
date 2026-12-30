@@ -102,7 +102,7 @@ screen saver control panel open the same dialog:
   and the other cars in red; or
   Technicolor, the usual dusk with its colour slowly turning through the
   rainbow, once every three minutes.
-- **Time of day**: follow the real time, or hold one all day: Original,
+- **Time of day**: follow the real time, or hold one all day: Classic,
   the original's dusk in each level's classic colours with the lights on,
   in the Cartoon look too; or dawn, midday, sunset, dusk or night, which
   set the Cartoon look's sky and when its lights and windows come on. In

@@ -84,8 +84,9 @@ pub enum TimeOfDay {
     #[default]
     Clock,
     /// The original's: dusk with the lights on, in each level's classic
-    /// colours, whatever the look.
-    Original,
+    /// colours, whatever the look (`"original"` in older settings files).
+    #[serde(alias = "original")]
+    Classic,
     /// Just before sunrise.
     Dawn,
     /// The sun at its highest.
@@ -101,7 +102,7 @@ pub enum TimeOfDay {
 /// The times of day in dialog order.
 pub const TIMES: [TimeOfDay; 7] = [
     TimeOfDay::Clock,
-    TimeOfDay::Original,
+    TimeOfDay::Classic,
     TimeOfDay::Dawn,
     TimeOfDay::Midday,
     TimeOfDay::Sunset,
@@ -112,7 +113,7 @@ pub const TIMES: [TimeOfDay; 7] = [
 /// What the dialogs call the times of day, in [`TIMES`] order.
 pub const TIME_NAMES: [&str; 7] = [
     "Follow the real time",
-    "Original",
+    "Classic",
     "Dawn",
     "Midday",
     "Sunset",
@@ -412,7 +413,7 @@ impl Settings {
              #   cars      other cars on the road\n\
              #   dashboard true or false\n\
              #   look      \"cartoon\", \"normal\", \"blueprint\", \"retro\" or \"technicolor\"\n\
-             #   time      \"clock\" (follow the real time), \"original\", \"dawn\", \"midday\",\n\
+             #   time      \"clock\" (follow the real time), \"classic\", \"dawn\", \"midday\",\n\
              #             \"sunset\", \"dusk\" or \"night\"\n\
              #   weather   true or false: rain, snow and storms now and then\n\
              #   fps       frames per second (0 = every vsync)\n\
@@ -462,6 +463,10 @@ mod tests {
         let s = Settings::parse("camera = \"hood\"\nfuture_option = 3\n").unwrap();
         assert_eq!(s.camera, Mount::Hood);
         assert_eq!(s.time, TimeOfDay::Clock);
+        // Classic was once called Original.
+        let s = Settings::parse("time = \"original\"\n").unwrap();
+        assert_eq!(s.time, TimeOfDay::Classic);
+        assert!(s.to_toml().unwrap().contains("time = \"classic\""));
         for t in TIMES {
             let s = Settings {
                 time: t,

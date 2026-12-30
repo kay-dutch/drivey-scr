@@ -51,7 +51,8 @@ pub enum TimeArg {
     /// The real time of day.
     Clock,
     /// The original's dusk, each level's classic colours.
-    Original,
+    #[value(alias = "original")]
+    Classic,
     /// Just before sunrise.
     Dawn,
     /// The sun at its highest.
@@ -68,7 +69,7 @@ impl From<TimeArg> for TimeOfDay {
     fn from(t: TimeArg) -> TimeOfDay {
         match t {
             TimeArg::Clock => TimeOfDay::Clock,
-            TimeArg::Original => TimeOfDay::Original,
+            TimeArg::Classic => TimeOfDay::Classic,
             TimeArg::Dawn => TimeOfDay::Dawn,
             TimeArg::Midday => TimeOfDay::Midday,
             TimeArg::Sunset => TimeOfDay::Sunset,
@@ -457,6 +458,10 @@ mod tests {
         assert_eq!(cli.exit_after(), Some(Duration::from_millis(2500)));
         assert_eq!(cli.snapshot_after(), None);
         assert_eq!(cli.seed(), 4);
+        for word in ["classic", "original"] {
+            let cli = Cli::parse_from(["drivey-scr", "--time", word]);
+            assert_eq!(cli.time.map(TimeOfDay::from), Some(TimeOfDay::Classic));
+        }
     }
 
     #[test]

@@ -164,7 +164,7 @@ pub fn held_moment(
         TimeOfDay::Midday => extreme(true),
         TimeOfDay::Sunset => Some(crossing(2.0, false, 18.0)),
         TimeOfDay::Dusk => Some(crossing(-4.0, false, 19.5)),
-        TimeOfDay::Original => Some(crossing(-6.0, false, 20.0)),
+        TimeOfDay::Classic => Some(crossing(-6.0, false, 20.0)),
         TimeOfDay::Night => extreme(false),
     }
 }
@@ -311,14 +311,14 @@ mod tests {
         assert!((sun.elevation - 2.0).abs() < 0.2 && sun.hour_angle > 0.0);
         let (dusk, sun) = at(TimeOfDay::Dusk);
         assert!((sun.elevation + 4.0).abs() < 0.2);
-        let (original, sun) = at(TimeOfDay::Original);
+        let (original, sun) = at(TimeOfDay::Classic);
         assert!((sun.elevation + 6.0).abs() < 0.2 && original > dusk);
         let (_, sun) = at(TimeOfDay::Night);
         assert!(sun.elevation < -30.0);
         assert!(dawn < noon && noon < sunset && sunset < dusk);
         // Svalbard in midsummer: the sun never sets, so plain hours.
         let june = days_from_civil(2026, 6, 21) as f64 * 86_400.0;
-        let original = held_moment(TimeOfDay::Original, june, 78.2, 15.6).unwrap();
+        let original = held_moment(TimeOfDay::Classic, june, 78.2, 15.6).unwrap();
         assert_eq!(original, june + 20.0 * 3600.0);
     }
 }
