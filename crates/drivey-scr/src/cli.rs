@@ -197,7 +197,7 @@ pub struct Cli {
     #[arg(long, value_name = "BOOL")]
     pub dashboard: Option<bool>,
 
-    /// How the drive is drawn (saved setting, default normal).
+    /// How the drive is drawn (saved setting, default cartoon).
     #[arg(long, value_enum)]
     pub look: Option<LookArg>,
 

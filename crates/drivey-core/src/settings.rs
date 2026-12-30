@@ -197,7 +197,7 @@ impl Default for Settings {
             speed: 70.0,
             cars: 8,
             dashboard: false,
-            look: Look::Normal,
+            look: Look::Cartoon,
             weather: true,
             fps: 30,
             monitors: Vec::new(),
@@ -411,7 +411,9 @@ impl Settings {
              #   speed     cruise speed in mph on the usual levels\n\
              #   cars      other cars on the road\n\
              #   dashboard true or false\n\
-             #   look      \"normal\", \"blueprint\", \"retro\", \"technicolor\" or \"cartoon\"\n\
+             #   look      \"cartoon\", \"normal\", \"blueprint\", \"retro\" or \"technicolor\"\n\
+             #   time      \"clock\" (follow the real time), \"original\", \"dawn\", \"midday\",\n\
+             #             \"sunset\", \"dusk\" or \"night\"\n\
              #   weather   true or false: rain, snow and storms now and then\n\
              #   fps       frames per second (0 = every vsync)\n\
              #   monitors  [true, false, ...] per screen left to right (missing = on)\n\n{body}"
@@ -596,7 +598,7 @@ mod tests {
         assert_eq!(d.speed, 70.0);
         assert_eq!(d.cars, 8);
         assert!(!d.dashboard);
-        assert_eq!(d.look, Look::Normal);
+        assert_eq!(d.look, Look::Cartoon);
         assert!(d.weather);
         assert_eq!(d.fps, 30);
         assert!(d.monitors.is_empty());
