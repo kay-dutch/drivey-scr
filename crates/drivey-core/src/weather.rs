@@ -654,6 +654,15 @@ impl Weather {
         1.0 - smoothstep(-6.0, 0.0, sun.elevation)
     }
 
+    /// Whether the sky suits pleasure craft (yachts, hot-air balloons, a
+    /// blimp): not from the moment a run's clouds start to gather at night
+    /// until its rain or snow stops. A run by day brings only fair-weather
+    /// clouds, which they fly and sail under.
+    pub fn fair(&self) -> bool {
+        self.run()
+            .is_none_or(|r| self.time >= r.fall_end || self.night() < 0.5)
+    }
+
     /// How much of a run's cover gathers: all of it at night, a blue sky
     /// with a few fair-weather clouds by day.
     fn cover_by_light(&self) -> f64 {
@@ -871,6 +880,45 @@ mod tests {
     fn midnight(t: f64) -> (f64, f64) {
         let utc_hours = (t / 3600.0).rem_euclid(24.0);
         (0.0, -utc_hours * 15.0)
+    }
+
+    #[test]
+    fn pleasure_craft_keep_away_from_a_night_run_until_it_falls_no_more() {
+        let night = |t| Weather::new(DVec2::ZERO, 1500.0, LOOK, 3, t, midnight(t), false, None);
+        let (mut runs, mut checked) = (0, 0);
+        for k in 0..7 * 96 {
+            let mid = DAY + (f64::from(k) + 0.5) * WINDOW;
+            let Some(r) = (0..30)
+                .map(|i| mid - WINDOW / 2.0 + f64::from(i) * WINDOW / 30.0)
+                .find_map(|t| run_at(t, false))
+            else {
+                continue;
+            };
+            runs += 1;
+            for (t, fair) in [
+                (r.start - 1.0, run_at(r.start - 1.0, false).is_none()),
+                (r.start + 1.0, false),
+                (r.fall_start + 10.0, false),
+                (r.fall_end - 1.0, false),
+                (r.fall_end + 1.0, true),
+                (r.end + 1.0, run_at(r.end + 1.0, false).is_none()),
+            ] {
+                if run_at(t, false).is_some_and(|now| now != r) {
+                    continue;
+                }
+                assert_eq!(night(t).fair(), fair, "{t} in {r:?}");
+                checked += 1;
+            }
+            // By day the same run is only fair-weather clouds.
+            let t = r.fall_start + 10.0;
+            let noon = (0.0, midnight(t).1 + 180.0);
+            let day = Weather::new(DVec2::ZERO, 1500.0, LOOK, 3, t, noon, false, None);
+            assert!(day.fair());
+        }
+        assert!(runs > 100 && checked > 500, "{runs} runs, {checked} checks");
+        let forced = |f| Weather::new(DVec2::ZERO, 1500.0, LOOK, 3, DAY, midnight(DAY), false, f);
+        assert!(!forced(Some(Forced::Kind(Kind::Rain))).fair());
+        assert!(forced(Some(Forced::Clear)).fair());
     }
 
     #[test]

@@ -102,6 +102,13 @@ const HOT_AIR_SPREAD: (f64, f64) = (500.0, 250.0);
 const FLAME: f32 = 1.4;
 /// How far off a balloon is out of sight even in front, metres.
 const OUT_OF_SIGHT: f64 = 2500.0;
+
+/// Whether `p` is out of the sight of a viewer at `eye` (where they are,
+/// and the way they look as a unit vector): behind them or too far off.
+/// Without a viewer everything is.
+pub(crate) fn out_of_sight(p: DVec2, eye: Option<(DVec2, DVec2)>) -> bool {
+    eye.is_none_or(|(at, look)| (p - at).dot(look) < 0.0 || p.distance(at) > OUT_OF_SIGHT)
+}
 /// A hot-air balloon within this many metres ahead (within 60 degrees of
 /// the way the viewer looks) is in view; on coming into view it fires its
 /// burner some seconds later (in this range), at most once in a burst and
@@ -440,6 +447,8 @@ struct Flight {
     heading: f64,
     /// Past its line's end and out of sight, waiting to come round again.
     gone: bool,
+    /// Kept away by bad weather (hot-air balloons only).
+    away: bool,
     /// Whether it was in view ahead last step, and when the burst its
     /// coming into view set off starts, seconds.
     in_view: bool,
@@ -481,6 +490,7 @@ fn drift(
                 spin: range(rng, (-0.02, 0.02)),
                 heading: rng.f64() * TAU,
                 gone: false,
+                away: false,
                 in_view: false,
                 kick: f64::NEG_INFINITY,
             }
@@ -515,6 +525,10 @@ pub struct Air {
     skyline: Option<skyline::Skyline>,
     /// Overpass's advertising blimp.
     blimp: Option<blimp::Flight>,
+    /// Whether bad weather keeps the blimp away.
+    blimp_away: bool,
+    /// Whether the weather suits the pleasure craft, once told.
+    fair: Option<bool>,
     /// Minutes past local midnight, and whether it is the festive season,
     /// for the blimp's screens.
     minutes: u32,
@@ -620,6 +634,8 @@ impl Air {
             albatross,
             skyline,
             blimp,
+            blimp_away: false,
+            fair: None,
             minutes: 0,
             festive: false,
             time: 0.0,
@@ -645,14 +661,33 @@ impl Air {
         self.festive = festive;
     }
 
+    /// Tell whether the weather suits the pleasure craft (the hot-air
+    /// balloons and the blimp): in bad weather each leaves once out of
+    /// sight, and when it clears each comes back out of sight. The first
+    /// word puts them where the weather wants them at once.
+    pub fn set_fair(&mut self, fair: bool) {
+        if self.fair.is_none() {
+            let hot_air = self.craft.hot_air();
+            for f in &mut self.flights {
+                f.away = hot_air && !fair;
+            }
+            self.blimp_away = !fair;
+        }
+        self.fair = Some(fair);
+    }
+
     /// Advance `dt` seconds.
     pub fn step(&mut self, dt: f64) {
         self.time += dt;
         let eye = self.eye;
-        // Without a viewer everything is out of sight.
-        let hidden = |p: DVec2| {
-            eye.is_none_or(|(at, look)| (p - at).dot(look) < 0.0 || p.distance(at) > OUT_OF_SIGHT)
-        };
+        let hidden = |p: DVec2| out_of_sight(p, eye);
+        let keep_away = self.craft.hot_air() && self.fair == Some(false);
+        if let Some(b) = &self.blimp
+            && self.blimp_away != keep_away
+            && hidden(b.at(self.time).0)
+        {
+            self.blimp_away = keep_away;
+        }
         for f in &mut self.flights {
             let Course {
                 from,
@@ -672,7 +707,11 @@ impl Air {
             // A hot-air balloon coming into view ahead fires its burner
             // soon after, unless it fired for that a little before.
             let p = from + along * (start + f.speed * self.time - *shift);
+            if f.away != keep_away && hidden(p) {
+                f.away = keep_away;
+            }
             let in_view = !f.gone
+                && !f.away
                 && eye.is_some_and(|(at, look)| {
                     let d = p - at;
                     d.length() < IN_VIEW && d.dot(look) > 0.5 * d.length()
@@ -744,7 +783,7 @@ impl Air {
     pub fn instances(&self) -> Vec<(usize, Pose, f32)> {
         self.flights
             .iter()
-            .filter(|f| !f.gone)
+            .filter(|f| !f.gone && !f.away)
             .map(|f| {
                 let (at, heading) = Air::at(f, self.time);
                 let (amp, period, phase) = f.bob;
@@ -774,27 +813,32 @@ impl Air {
                 };
                 (BALLOONS + frame, pose, 0.0)
             }))
-            .chain(self.blimp.iter().flat_map(|b| {
-                let (at, heading, height, climb) = b.at(self.time);
-                let pose = Pose {
-                    height,
-                    climb,
-                    ..Pose::new(at, heading)
-                };
-                let mut shown = vec![(BLIMP, pose, 0.0)];
-                match blimp::screen(self.time, self.festive, b.deck) {
-                    blimp::Screen::Picture(i) => shown.push((SCREENS + i, pose, 0.0)),
-                    blimp::Screen::Clock(i) => {
-                        shown.push((SCREENS + i, pose, 0.0));
-                        shown.extend(
-                            blimp::time(self.minutes)
-                                .into_iter()
-                                .map(|d| (DIGITS + d, pose, 0.0)),
-                        );
-                    }
-                }
-                shown
-            }))
+            .chain(
+                self.blimp
+                    .iter()
+                    .filter(|_| !self.blimp_away)
+                    .flat_map(|b| {
+                        let (at, heading, height, climb) = b.at(self.time);
+                        let pose = Pose {
+                            height,
+                            climb,
+                            ..Pose::new(at, heading)
+                        };
+                        let mut shown = vec![(BLIMP, pose, 0.0)];
+                        match blimp::screen(self.time, self.festive, b.deck) {
+                            blimp::Screen::Picture(i) => shown.push((SCREENS + i, pose, 0.0)),
+                            blimp::Screen::Clock(i) => {
+                                shown.push((SCREENS + i, pose, 0.0));
+                                shown.extend(
+                                    blimp::time(self.minutes)
+                                        .into_iter()
+                                        .map(|d| (DIGITS + d, pose, 0.0)),
+                                );
+                            }
+                        }
+                        shown
+                    }),
+            )
             .chain(self.skyline.iter().flat_map(|sky| {
                 sky.places(self.time).into_iter().map(|p| {
                     let pose = Pose {
@@ -962,6 +1006,64 @@ mod tests {
             }
         }
         assert!(kicks > 5, "{kicks} bursts on coming into view");
+    }
+
+    #[test]
+    fn bad_weather_sends_the_pleasure_craft_away_out_of_sight() {
+        for (name, kind) in [
+            ("Overpass", Craft::Overpass),
+            ("CliffsideBeach", Craft::HotAir),
+        ] {
+            let models = level(name).model(3).unwrap();
+            let road = models.main_road();
+            let mut air = Air::new(kind, road, 3);
+            air.set_fair(true);
+            let lap = road.length();
+            let away = |air: &Air| -> Vec<bool> {
+                let mut v: Vec<bool> = air.flights.iter().map(|f| f.away).collect();
+                v.extend(air.blimp.as_ref().map(|_| air.blimp_away));
+                v
+            };
+            let places = |air: &Air| -> Vec<DVec2> {
+                let mut v: Vec<DVec2> =
+                    air.flights.iter().map(|f| Air::at(f, air.time).0).collect();
+                v.extend(air.blimp.as_ref().map(|b| b.at(air.time).0));
+                v
+            };
+            // Driving round at 25 m/s: fair for ten minutes, bad for
+            // twenty, fair for twenty, watched each second.
+            for k in 0..3000 {
+                let fair = !(600..1800).contains(&k);
+                air.set_fair(fair);
+                let along = (f64::from(k) * 25.0 / lap).fract();
+                let at = road.point(along);
+                let ahead = road.point((along + 0.001).fract()) - at;
+                air.watch(at, ahead.y.atan2(ahead.x));
+                let look = ahead.normalize();
+                let seen = |p: DVec2| (p - at).dot(look) > 0.0 && p.distance(at) < OUT_OF_SIGHT;
+                let before = away(&air);
+                air.step(1.0);
+                let now = places(&air);
+                for ((&was, &is), &p) in before.iter().zip(&away(&air)).zip(&now) {
+                    if was != is {
+                        assert!(!seen(p), "{name}: one came or went in sight at {k} s");
+                        assert_eq!(is, !fair, "{name}: changed against the weather");
+                    }
+                }
+                if k == 1799 || k == 2999 {
+                    let all = away(&air);
+                    assert!(all.iter().all(|&a| a == !fair), "{name} at {k} s: {all:?}");
+                }
+            }
+            let shown = air.instances().len();
+            assert!(shown > 0, "{name}: nothing came back");
+        }
+        // The railway's balloons and the Albatross fly in any weather.
+        let models = level("TrainTracks").model(3).unwrap();
+        let mut air = Air::new(Craft::Balloon, models.main_road(), 3);
+        air.set_fair(false);
+        air.step(1.0);
+        assert!(air.flights.iter().all(|f| !f.away));
     }
 
     #[test]

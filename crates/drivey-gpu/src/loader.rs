@@ -78,9 +78,7 @@ impl Loaded {
     pub fn step(&mut self, dt: f64) {
         self.sim.step(self.models.main_road(), dt);
         self.step_trains(dt);
-        if let Some(sea) = &mut self.sea {
-            sea.step(dt);
-        }
+        self.step_sea(dt);
         self.step_air(dt);
         self.gather_lamps();
         self.dashboard.observe(&self.sim.car);
@@ -95,9 +93,7 @@ impl Loaded {
         for _ in 0..steps {
             self.sim.step(self.models.main_road(), 1.0 / 60.0);
             self.step_trains(1.0 / 60.0);
-            if let Some(sea) = &mut self.sea {
-                sea.step(1.0 / 60.0);
-            }
+            self.step_sea(1.0 / 60.0);
             self.step_air(1.0 / 60.0);
         }
         self.gather_lamps();
@@ -113,10 +109,28 @@ impl Loaded {
         }
     }
 
+    /// Whether the weather suits the yachts, the hot-air balloons and the
+    /// blimp (always, without weather).
+    fn fair(&self) -> bool {
+        self.weather.as_ref().is_none_or(Weather::fair)
+    }
+
+    fn step_sea(&mut self, dt: f64) {
+        let fair = self.fair();
+        if let Some(sea) = &mut self.sea {
+            let eye = self.sim.pose();
+            sea.watch(eye.position, eye.angle);
+            sea.set_fair(fair);
+            sea.step(dt);
+        }
+    }
+
     fn step_air(&mut self, dt: f64) {
+        let fair = self.fair();
         if let Some(air) = &mut self.air {
             let eye = self.sim.pose();
             air.watch(eye.position, eye.angle);
+            air.set_fair(fair);
             air.set_clock(crate::clock::local_minutes(), crate::clock::festive_now());
             air.step(dt);
         }
@@ -483,6 +497,9 @@ impl Loader {
             lamps: Vec::new(),
             side: self.side,
         };
+        // The pleasure craft start where the weather wants them.
+        loaded.step_sea(0.0);
+        loaded.step_air(0.0);
         loaded.gather_lamps();
         Ok(loaded)
     }

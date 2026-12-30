@@ -1018,6 +1018,12 @@ pub struct Sea {
     rigging: Vec<Rigging>,
     /// The boats' lights where they are now.
     lamps: Vec<Star>,
+    /// Where the viewer is and which way they look (unit), if known.
+    eye: Option<(DVec2, DVec2)>,
+    /// Whether the weather suits the yachts, once told.
+    fair: Option<bool>,
+    /// Which boats bad weather keeps away.
+    away: Vec<bool>,
 }
 
 impl Sea {
@@ -1190,6 +1196,9 @@ impl Sea {
         water: Water,
     ) -> Sea {
         let mut sea = Sea {
+            away: vec![false; boats.len()],
+            eye: None,
+            fair: None,
             boats,
             centre,
             lamp,
@@ -1208,9 +1217,34 @@ impl Sea {
         sea
     }
 
+    /// Tell where the viewer is and the way they look, so that yachts
+    /// leave and come back only out of their sight.
+    pub fn watch(&mut self, at: DVec2, heading: f64) {
+        self.eye = Some((at, DVec2::from_angle(heading)));
+    }
+
+    /// Tell whether the weather suits the yachts: in bad weather each
+    /// leaves once out of sight, and when it clears each comes back out of
+    /// sight. The first word puts them where the weather wants them at
+    /// once.
+    pub fn set_fair(&mut self, fair: bool) {
+        if self.fair.is_none() {
+            self.away.fill(!fair);
+        }
+        self.fair = Some(fair);
+    }
+
     /// Advance `dt` seconds.
     pub fn step(&mut self, dt: f64) {
         self.time += dt;
+        let keep_away = self.fair == Some(false);
+        for i in 0..self.boats.len() {
+            if self.away[i] != keep_away
+                && crate::air::out_of_sight(self.at(&self.boats[i], self.time), self.eye)
+            {
+                self.away[i] = keep_away;
+            }
+        }
         self.place_lamps();
     }
 
@@ -1323,7 +1357,9 @@ impl Sea {
         let mut out: Vec<(usize, Pose)> = self
             .boats
             .iter()
-            .map(|b| {
+            .zip(&self.away)
+            .filter(|&(_, &away)| !away)
+            .map(|(b, _)| {
                 let at = self.at(b, self.time);
                 let ahead = self.at(b, self.time + 1.0 / b.speed) - at;
                 let (model, heel) = self.trim(b, ahead.normalize_or(DVec2::Y));
@@ -1467,6 +1503,50 @@ mod tests {
             // The beam turns once every BEAM_TURN seconds.
             let turned = sea.poses()[BOATS].1.angle - start[BOATS].1.angle;
             assert!((turned - TAU * 1200.0 / BEAM_TURN).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn bad_weather_sends_the_yachts_away_out_of_sight() {
+        let overpass = Level::builtin("Overpass").unwrap().unwrap();
+        for (name, level) in [("coast", level()), ("river", overpass)] {
+            let models = level.model(3).unwrap();
+            let road = models.main_road();
+            let mut sea = match water(&level) {
+                Some(Water::River { surface }) => {
+                    Sea::on_river(&models.roads["river"], road, surface, 3)
+                }
+                _ => Sea::new(road, 3),
+            };
+            sea.set_fair(true);
+            let lap = road.length();
+            // Driving round at 25 m/s: fair for ten minutes, bad for
+            // twenty, fair for twenty, watched each second.
+            for k in 0..3000 {
+                let fair = !(600..1800).contains(&k);
+                sea.set_fair(fair);
+                let along = (f64::from(k) * 25.0 / lap).fract();
+                let at = road.point(along);
+                let ahead = road.point((along + 0.001).fract()) - at;
+                sea.watch(at, ahead.y.atan2(ahead.x));
+                let look = ahead.normalize();
+                let before = sea.away.clone();
+                sea.step(1.0);
+                for (i, (&was, &is)) in before.iter().zip(&sea.away).enumerate() {
+                    if was != is {
+                        let p = sea.at(&sea.boats[i], sea.time);
+                        let seen = (p - at).dot(look) > 0.0 && p.distance(at) < 2500.0;
+                        assert!(!seen, "{name}: a yacht came or went in sight at {k} s");
+                        assert_eq!(is, !fair, "{name}: changed against the weather");
+                    }
+                }
+                if k == 1799 || k == 2999 {
+                    let all = &sea.away;
+                    assert!(all.iter().all(|&a| a == !fair), "{name} at {k} s: {all:?}");
+                }
+            }
+            let boats = sea.poses().iter().filter(|(m, _)| *m < BEAM).count();
+            assert_eq!(boats, sea.boats.len(), "{name}");
         }
     }
 
