@@ -220,6 +220,22 @@ impl Car {
         self.steer_to = lerp(self.steer_to, steer_to, (step * 10.0).min(1.0));
     }
 
+    /// Move the car to the outermost lane on its side of the road (the
+    /// kerb-side one, where cruising traffic keeps), keeping its weave.
+    fn take_outer_lane(
+        &mut self,
+        road: &Road,
+        along: f64,
+        lane_width: f64,
+        num_lanes: f64,
+        side: DrivingSide,
+    ) {
+        self.lane_offset = lane_width * (0.5 + (num_lanes.ceil() - 1.0).max(0.0));
+        self.position = road.point(along)
+            + road.normal(along)
+                * ((self.lane_offset + self.weaving) * self.road_dir * side.sign());
+    }
+
     /// Put the car on its track at loop fraction `t` of `road`, heading
     /// along it at its present speed: no weaving, no sliding.
     fn hold_track(&mut self, road: &Road, t: f64, side: DrivingSide) {
@@ -350,8 +366,9 @@ pub struct Sim {
 
 impl Sim {
     /// Place a car at loop fraction `along` of `road` and get ready to
-    /// drive at `cruise_speed`, with `others` more cars at random places,
-    /// each heading with or against the road at random.
+    /// drive at `cruise_speed` in the outermost lane, with `others` more
+    /// cars at random places and lanes, each heading with or against the
+    /// road at random.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         road: &Road,
@@ -364,7 +381,7 @@ impl Sim {
         seed: u64,
     ) -> Sim {
         let mut rng = fastrand::Rng::with_seed(seed);
-        let car = Car::place(
+        let mut car = Car::place(
             road,
             along,
             lane_width,
@@ -374,6 +391,7 @@ impl Sim {
             cruise_speed,
             &mut rng,
         );
+        car.take_outer_lane(road, along, lane_width, num_lanes, side);
         let length = road.length();
         let others = (0..others)
             .map(|_| {
@@ -536,6 +554,31 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn the_car_keeps_to_the_outer_lane_and_the_others_use_both() {
+        let road = stadium();
+        let mut inner = 0;
+        for seed in 1..=20 {
+            for side in [DrivingSide::Right, DrivingSide::Left] {
+                let sim = Sim::new(&road, 0.02, 3.0, 2.0, side, 16.0, 8, seed);
+                assert_eq!(sim.car.lane_offset, 4.5, "seed {seed}");
+                let t = sim.along();
+                let offset = (sim.car.position - road.point(t)).dot(road.normal(t));
+                assert!(
+                    (offset * side.sign() - 4.5).abs() <= 0.75,
+                    "seed {seed}: {offset} m"
+                );
+                inner += sim.others.iter().filter(|c| c.lane_offset == 1.5).count();
+            }
+        }
+        assert!(inner > 0, "the other cars use the inner lane too");
+        // One lane, or none, as before.
+        let sim = Sim::new(&road, 0.02, 3.0, 1.0, DrivingSide::Right, 16.0, 0, 1);
+        assert_eq!(sim.car.lane_offset, 1.5);
+        let sim = Sim::new(&road, 0.02, 0.0, 0.0, DrivingSide::Right, 16.0, 0, 1);
+        assert_eq!(sim.car.lane_offset, 0.0);
     }
 
     #[test]
